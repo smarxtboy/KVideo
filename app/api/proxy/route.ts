@@ -2,11 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import { processM3u8Content } from '@/lib/utils/proxy-utils';
 import { fetchWithRetry } from '@/lib/utils/fetch-with-retry';
 
-export const runtime = 'edge';
+export const runtime = 'nodejs';
 
 // Disable SSL verification for video sources with invalid certificates
 // Note: This is not supported in Cloudflare Workers/Edge Runtime.
 // process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
+function externalOrigin(request: NextRequest): string {
+    const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+    const proto = request.headers.get('x-forwarded-proto') || 'http';
+    if (host && !host.startsWith('0.0.0.0') && !host.startsWith('127.0.0.1')) {
+        return `${proto}://${host}`;
+    }
+    return request.nextUrl.origin;
+}
 
 export async function GET(request: NextRequest) {
     const url = request.nextUrl.searchParams.get('url');
@@ -54,7 +63,7 @@ export async function GET(request: NextRequest) {
 
             // Verify it's actually M3U8 content (starts with #EXTM3U or #EXT-X-)
             if (text.trim().startsWith('#EXTM3U') || text.trim().startsWith('#EXT-X-')) {
-                const modifiedText = await processM3u8Content(text, url, request.nextUrl.origin);
+                const modifiedText = await processM3u8Content(text, url, externalOrigin(request));
 
                 return new NextResponse(modifiedText, {
                     status: response.status,

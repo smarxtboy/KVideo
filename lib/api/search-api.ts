@@ -14,7 +14,7 @@ async function searchVideosBySource(
 ): Promise<{ results: VideoItem[]; source: string; responseTime: number }> {
     const startTime = Date.now();
 
-    const url = new URL(`${source.baseUrl}${source.searchPath}`);
+    const url = new URL(`${source.baseUrl}${source.searchPath || ''}`);
     url.searchParams.set('ac', 'detail');
     url.searchParams.set('wd', query);
     url.searchParams.set('pg', page.toString());

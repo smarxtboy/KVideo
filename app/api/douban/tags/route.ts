@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getTagGroups } from '@/lib/constants/tag-categories';
 
-export const runtime = 'edge';
+export const runtime = 'nodejs';
 
 /**
  * 首页标签接口

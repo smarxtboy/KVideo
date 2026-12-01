@@ -16,18 +16,15 @@ import { PlayerNavbar } from '@/components/player/PlayerNavbar';
 import { settingsStore } from '@/lib/store/settings-store';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import Image from 'next/image';
-
-function extractM3u8(playUrl: string): string {
-  if (!playUrl) return '';
-  for (const line of playUrl.split('$$$')) {
-    for (const episode of line.split('#')) {
-      const sep = episode.indexOf('$');
-      const url = sep >= 0 ? episode.slice(sep + 1) : '';
-      if (url.includes('.m3u8')) return url;
-    }
-  }
-  return '';
-}
+import {
+  getCachedSmartSource,
+  qualityRank,
+  qualityText,
+  rememberSmartSource,
+  resolveSmartSource,
+  type SmartResolveResponse,
+  type SmartSourceResult,
+} from '@/lib/utils/smart-source';
 
 async function isManifestPlayable(url: string): Promise<boolean> {
   try {
@@ -62,6 +59,20 @@ function PlayerContent() {
 
   // Only try the cross-source fallback once per page load to avoid loops.
   const fallbackTriedRef = useRef(false);
+
+  // Smart source selection state
+  const [smartStatus, setSmartStatus] = useState<{
+    state: 'idle' | 'resolving' | 'resolved' | 'none';
+    text?: string;
+    best?: SmartSourceResult;
+  }>({ state: 'idle' });
+  const smartResultRef = useRef<SmartResolveResponse | null>(null);
+  const smartPromiseRef = useRef<Promise<SmartResolveResponse | null> | null>(null);
+  const smartAbortRef = useRef<AbortController | null>(null);
+  const smartGenerationRef = useRef(0);
+  const playStartedAtRef = useRef(Date.now());
+  const autoSwitchKeyRef = useRef('');
+  const autoRunKeyRef = useRef('');
 
   // Sync with store changes if any (though usually it's one-way from UI to store)
   useEffect(() => {
@@ -176,92 +187,191 @@ function PlayerContent() {
     }
   }, [videoData, currentEpisode, isReversed, router, searchParams]); // handleEpisodeClick is not memoized, but uses stable hooks setters. wait, handleEpisodeClick is inline too!
 
+  const switchToSource = useCallback((best: SmartSourceResult, reason: 'auto' | 'error' | 'cache') => {
+    if (!best) return false;
+    if (String(best.id) === String(videoId) && best.source === source) return false;
+    const switchKey = `${best.source}:${best.id}:${best.episode}`;
+    if (autoSwitchKeyRef.current === switchKey) return false;
+    autoSwitchKeyRef.current = switchKey;
+    playStartedAtRef.current = Date.now();
+
+    const params = new URLSearchParams();
+    params.set('id', String(best.id));
+    params.set('source', best.source);
+    params.set('title', best.title || videoData?.vod_name || title || '');
+    params.set('episode', String(best.episode));
+    params.set('autobest', '1');
+    if (reason === 'error') params.set('fallback', '1');
+    if (isPremium) params.set('premium', '1');
+    if (groupedSourcesParam) params.set('groupedSources', groupedSourcesParam);
+
+    router.replace(`/player?${params.toString()}`);
+    return true;
+  }, [videoId, source, videoData?.vod_name, title, isPremium, groupedSourcesParam, router]);
+
+  const runSmartResolve = useCallback(async (reason: 'auto' | 'error') => {
+    const query = (videoData?.vod_name || title || '').trim();
+    if (!query) return null;
+    if (smartPromiseRef.current) return smartPromiseRef.current;
+
+    const generation = smartGenerationRef.current;
+    const controller = new AbortController();
+    smartAbortRef.current = controller;
+    setSmartStatus({
+      state: 'resolving',
+      text: reason === 'error' ? '当前源不可用，正在匹配可用高清源…' : '正在自动优选高清源…',
+    });
+
+    let promise: Promise<SmartResolveResponse | null> | null = null;
+    promise = (async () => {
+      try {
+        const settings = settingsStore.getSettings();
+        const sources = [...settings.sources, ...settings.premiumSources];
+
+        const candidates: Array<{ id: string | number; source: string; sourceName?: string; name?: string }> = [];
+        if (videoId && source) {
+          candidates.push({ id: videoId, source, sourceName: source, name: query });
+        }
+        for (const item of groupedSources) {
+          if (!item?.id || !item?.source) continue;
+          candidates.push({
+            id: String(item.id),
+            source: item.source,
+            sourceName: item.sourceName,
+            name: query,
+          });
+        }
+
+        const result = await resolveSmartSource({
+          title: query,
+          id: videoId || undefined,
+          source: source || undefined,
+          episode: currentEpisode,
+          candidates,
+          sources,
+          force: reason === 'error',
+        }, controller.signal);
+
+        if (generation !== smartGenerationRef.current) return null;
+        smartResultRef.current = result;
+
+        const best = result.best;
+        if (!best) {
+          setSmartStatus({ state: 'none', text: '暂未找到可验证的播放源' });
+          return result;
+        }
+
+        rememberSmartSource(query, currentEpisode, best);
+        const isCurrent = String(best.id) === String(videoId) && best.source === source;
+        setSmartStatus({
+          state: 'resolved',
+          best,
+          text: isCurrent
+            ? `当前源已优选：${qualityText(best)}`
+            : `已优选 ${qualityText(best)} · ${best.sourceName}`,
+        });
+
+        // The <video> element reports what is actually decoded right now, which
+        // is more trustworthy than probing the current source again.
+        const liveVideo = typeof document !== 'undefined' ? document.querySelector('video') : null;
+        const liveHeight =
+          liveVideo && liveVideo.readyState >= 2 && liveVideo.videoHeight > 0 ? liveVideo.videoHeight : 0;
+        const currentRank = Math.max(qualityRank(result.current), liveHeight);
+        const bestRank = qualityRank(best);
+        const elapsed = Date.now() - playStartedAtRef.current;
+        const shouldSwitch =
+          !isCurrent &&
+          (reason === 'error' ||
+            (elapsed < 25000 &&
+              bestRank >= 720 &&
+              (bestRank >= currentRank + 240 || (currentRank <= 0 && bestRank >= 720))));
+
+        if (shouldSwitch) {
+          switchToSource(best, reason);
+        }
+        return result;
+      } catch (error) {
+        if (!controller.signal.aborted && generation === smartGenerationRef.current) {
+          setSmartStatus({ state: 'none', text: '自动选源失败，已保留当前源' });
+        }
+        return null;
+      } finally {
+        if (smartPromiseRef.current === promise) smartPromiseRef.current = null;
+        if (smartAbortRef.current === controller) smartAbortRef.current = null;
+      }
+    })();
+
+    smartPromiseRef.current = promise;
+    return promise;
+  }, [
+    videoData?.vod_name,
+    title,
+    videoId,
+    source,
+    groupedSources,
+    currentEpisode,
+    switchToSource,
+  ]);
+
   const handlePlaybackError = useCallback(async () => {
     if (fallbackTriedRef.current) return;
     fallbackTriedRef.current = true;
+    const result = await runSmartResolve('error');
+    if (result?.best) switchToSource(result.best, 'error');
+  }, [runSmartResolve, switchToSource]);
 
-    const query = (videoData?.vod_name || title || '').trim();
-    if (!query || searchParams.get('fallback') === '1') return;
+  // New episode / new play URL: reset per-playback guards and smart state.
+  useEffect(() => {
+    if (!playUrl) return;
+    playStartedAtRef.current = Date.now();
+    smartGenerationRef.current += 1;
+    smartResultRef.current = null;
+    smartPromiseRef.current = null;
+    fallbackTriedRef.current = false;
+  }, [playUrl]);
 
-    try {
-      const settings = settingsStore.getSettings();
-      const available = [...settings.sources, ...settings.premiumSources]
-        .filter((item: any) => item && item.id && item.id !== source);
+  // A previous resolve for the same title lets repeat clicks start playing the
+  // proven best source immediately, without waiting for probes again.
+  useEffect(() => {
+    if (loading || !title || !videoId || !source) return;
+    if (searchParams.get('autobest') === '1') return;
+    const cached = getCachedSmartSource(title, currentEpisode);
+    if (!cached) return;
+    if (String(cached.id) === String(videoId) && cached.source === source) return;
+    setSmartStatus({
+      state: 'resolved',
+      best: cached,
+      text: `已优选 ${qualityText(cached)} · ${cached.sourceName}`,
+    });
+    switchToSource(cached, 'cache');
+  }, [loading, title, videoId, source, currentEpisode, searchParams, switchToSource]);
 
-      // Prefer sources that have been reliable in practice, then the rest.
-      const preferred = ['ruyi', 'ikun', 'modu', 'hongniu', 'jisu', 'maoyan', 'iqiyi'];
-      const ordered = [
-        ...preferred.map(id => available.find((item: any) => item.id === id)).filter(Boolean),
-        ...available.filter((item: any) => !preferred.includes(item.id)),
-      ].slice(0, 12) as any[];
+  // Resolve in the background as soon as details are ready. Playback is never
+  // blocked: a good current source keeps playing while probes run in parallel.
+  useEffect(() => {
+    if (loading || !title || !videoId || !source) return;
+    const runKey = `${videoId}:${source}:${currentEpisode}:${title}`;
+    if (autoRunKeyRef.current === runKey) return;
+    autoRunKeyRef.current = runKey;
+    const timer = setTimeout(() => {
+      void runSmartResolve('auto');
+    }, videoError ? 0 : 600);
+    return () => clearTimeout(timer);
+  }, [loading, videoError, title, videoId, source, currentEpisode, runSmartResolve]);
 
-      if (ordered.length === 0) return;
-
-      const controller = new AbortController();
-      const response = await fetch('/api/search-parallel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, sources: ordered, page: 1 }),
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) return;
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let checked = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const blocks = buffer.split('\n\n');
-        buffer = blocks.pop() || '';
-
-        for (const block of blocks) {
-          const dataLine = block.split('\n').find(line => line.startsWith('data: '));
-          if (!dataLine) continue;
-          let event: any;
-          try {
-            event = JSON.parse(dataLine.slice(6));
-          } catch {
-            continue;
-          }
-          if (event.type !== 'videos' || !Array.isArray(event.videos)) continue;
-
-          for (const video of event.videos) {
-            if (checked >= 4) break;
-            const playUrl = extractM3u8(video.vod_play_url || '');
-            if (!playUrl) continue;
-            checked += 1;
-            if (await isManifestPlayable(playUrl)) {
-              controller.abort();
-              const params = new URLSearchParams();
-              params.set('id', String(video.vod_id));
-              params.set('source', video.source || event.source);
-              params.set('title', video.vod_name || query);
-              params.set('fallback', '1');
-              router.replace(`/player?${params.toString()}`);
-              return;
-            }
-          }
-          if (checked >= 4) break;
-        }
-        if (checked >= 4) break;
-      }
-    } catch {
-      // Aborted after a match, or the search failed; keep the normal error UI.
-    }
-  }, [videoData?.vod_name, title, source, searchParams, router]);
+  useEffect(() => () => {
+    smartAbortRef.current?.abort();
+  }, []);
 
   // Preflight the manifest so a region-blocked source fails over in seconds
   // instead of leaving Hls.js retrying at 0:00 for a minute or more.
   useEffect(() => {
-    if (!playUrl || fallbackTriedRef.current) return;
+    if (!playUrl) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       const playable = await isManifestPlayable(playUrl);
       if (!cancelled && !playable) {
+        setSmartStatus({ state: 'resolving', text: '当前源不可用，正在匹配可用高清源…' });
         handlePlaybackError();
       }
     }, 800);
@@ -292,6 +402,26 @@ function PlayerContent() {
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_402px]">
             {/* Video Player Section */}
             <div className="min-w-0 space-y-6">
+              {smartStatus.state !== 'idle' && (
+                <div
+                  data-testid="smart-source-status"
+                  className="flex items-center gap-2 rounded-full border border-[var(--glass-border)] bg-[color-mix(in_srgb,var(--glass-bg)_80%,transparent)] px-3 py-1.5 text-xs text-[var(--text-color-secondary)]"
+                >
+                  {smartStatus.state === 'resolving' ? (
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--accent-color)] border-t-transparent" />
+                  ) : (
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        smartStatus.state === 'resolved' ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{smartStatus.text || '自动选源'}</span>
+                  <span className="ml-auto shrink-0 rounded-full bg-[var(--accent-color)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--accent-color)]">
+                    自动选源
+                  </span>
+                </div>
+              )}
               <VideoPlayer
                 playUrl={playUrl}
                 videoId={videoId || undefined}

@@ -13,7 +13,7 @@ export async function getVideoDetail(
     id: string | number,
     source: VideoSource
 ): Promise<VideoDetail> {
-    const url = new URL(`${source.baseUrl}${source.detailPath}`);
+    const url = new URL(`${source.baseUrl}${source.detailPath || ''}`);
     url.searchParams.set('ac', 'detail');
     url.searchParams.set('ids', id.toString());
 

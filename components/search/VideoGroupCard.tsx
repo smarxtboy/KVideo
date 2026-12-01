@@ -15,6 +15,8 @@ import { LatencyBadge } from '@/components/ui/LatencyBadge';
 import { FavoriteButton } from '@/components/favorites/FavoriteButton';
 import { Video } from '@/lib/types';
 import { parseVideoTitle } from '@/lib/utils/video';
+import { settingsStore } from '@/lib/store/settings-store';
+import { prefetchSmartResolution } from '@/lib/utils/smart-source';
 
 export interface GroupedVideo {
     /** Representative video (lowest latency) */
@@ -85,7 +87,25 @@ export const VideoGroupCard = memo<VideoGroupCardProps>(({
             <Link
                 key={cardId}
                 href={videoUrl}
-                onClick={(e) => onCardClick(e, cardId, videoUrl)}
+                onClick={(e) => {
+                    try {
+                        const settings = settingsStore.getSettings();
+                        prefetchSmartResolution({
+                            title: representative.vod_name,
+                            episode: 0,
+                            candidates: videos.map(item => ({
+                                id: item.vod_id,
+                                source: item.source,
+                                sourceName: item.sourceName,
+                                name: item.vod_name,
+                            })),
+                            sources: [...settings.sources, ...settings.premiumSources],
+                        });
+                    } catch {
+                        // best-effort prefetch
+                    }
+                    onCardClick(e, cardId, videoUrl);
+                }}
                 role="listitem"
                 aria-label={`${name} - ${videos.length} 个源${representative.vod_remarks ? ` - ${representative.vod_remarks}` : ''}`}
                 prefetch={false}

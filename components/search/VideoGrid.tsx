@@ -6,6 +6,8 @@ import { VideoCard } from './VideoCard';
 import { VideoGroupCard, GroupedVideo } from './VideoGroupCard';
 import { settingsStore } from '@/lib/store/settings-store';
 import { Video } from '@/lib/types';
+import { normalizeTitle } from '@/lib/utils/title-match';
+import { prefetchSmartResolution } from '@/lib/utils/smart-source';
 
 interface VideoGridProps {
   videos: Video[];
@@ -120,6 +122,22 @@ export const VideoGrid = memo(function VideoGrid({
 
   // Memoize the click handler
   const handleCardClick = useCallback((e: React.MouseEvent, videoId: string, videoUrl: string) => {
+    try {
+      const url = new URL(videoUrl, window.location.origin);
+      const title = url.searchParams.get('title') || '';
+      const rawGrouped = url.searchParams.get('groupedSources');
+      const grouped = rawGrouped ? JSON.parse(rawGrouped) : [];
+      const settings = settingsStore.getSettings();
+      prefetchSmartResolution({
+        title,
+        episode: 0,
+        candidates: Array.isArray(grouped) ? grouped : [],
+        sources: [...settings.sources, ...settings.premiumSources],
+      });
+    } catch {
+      // Prefetch is best-effort only.
+    }
+
     const isMobile = window.innerWidth < 1024;
 
     if (isMobile) {
@@ -136,12 +154,34 @@ export const VideoGrid = memo(function VideoGrid({
   const videoItems = useMemo(() => {
     if (displayMode === 'grouped') return [];
 
+    // Carry sibling sources of the same title so the player can start probing
+    // immediately instead of searching every source again.
+    const siblingsByTitle = new Map<string, Video[]>();
+    for (const item of videos) {
+      const key = normalizeTitle(item.vod_name);
+      if (!siblingsByTitle.has(key)) siblingsByTitle.set(key, []);
+      siblingsByTitle.get(key)!.push(item);
+    }
+
     return videos.map((video, index) => {
       const params: Record<string, string> = {
         id: String(video.vod_id),
         source: video.source,
         title: video.vod_name,
       };
+
+      const siblings = siblingsByTitle.get(normalizeTitle(video.vod_name)) || [];
+      if (siblings.length > 1) {
+        params.groupedSources = JSON.stringify(
+          siblings.slice(0, 8).map(item => ({
+            id: item.vod_id,
+            source: item.source,
+            sourceName: item.sourceName,
+            latency: item.latency,
+            pic: item.vod_pic,
+          }))
+        );
+      }
 
       if (isPremium) {
         params.premium = '1';
