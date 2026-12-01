@@ -4,6 +4,7 @@ import type {
     ApiSearchResponse,
 } from '@/lib/types';
 import { fetchWithTimeout, withRetry } from './http-utils';
+import { buildTianyaSearchUrl, isTianyaSource, parseTianyaSearchHtml } from './tianya-search';
 /**
  * Search videos from a single source
  */
@@ -13,6 +14,38 @@ async function searchVideosBySource(
     page: number = 1
 ): Promise<{ results: VideoItem[]; source: string; responseTime: number }> {
     const startTime = Date.now();
+
+    if (isTianyaSource(source)) {
+        try {
+            const response = await withRetry(async () => {
+                const res = await fetchWithTimeout(buildTianyaSearchUrl(query, page), {
+                    method: 'GET',
+                    headers: {
+                        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                        ...source.headers,
+                    },
+                });
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+                }
+                return res;
+            });
+
+            return {
+                results: parseTianyaSearchHtml(await response.text(), source.id),
+                source: source.id,
+                responseTime: Date.now() - startTime,
+            };
+        } catch (error) {
+            console.error(`Search failed for source ${source.name}:`, error);
+            throw {
+                code: 'SEARCH_FAILED',
+                message: `Failed to search from ${source.name}`,
+                source: source.id,
+                retryable: true,
+            };
+        }
+    }
 
     const url = new URL(`${source.baseUrl}${source.searchPath || ''}`);
     url.searchParams.set('ac', 'detail');

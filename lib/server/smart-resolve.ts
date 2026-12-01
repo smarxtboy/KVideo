@@ -9,6 +9,7 @@
 
 import type { VideoSource } from '@/lib/types';
 import { parseEpisodes } from '@/lib/api/parsers';
+import { buildTianyaSearchUrl, isTianyaSource, parseTianyaSearchHtml } from '@/lib/api/tianya-search';
 import { isSameTitle, normalizeTitle, titleSimilarity } from '@/lib/utils/title-match';
 
 export interface QualityInfo {
@@ -94,6 +95,7 @@ const PREFERRED_SOURCES = [
   'sanliuling',
   'wujin',
   'dytt',
+  'feifancj2',
   'feifan',
 ];
 
@@ -701,17 +703,28 @@ async function searchCandidate(
   signal: AbortSignal,
   timeoutMs = 4500
 ): Promise<RawCandidate | null> {
-  const url = buildUrl(source, source.searchPath || '', { ac: 'detail', wd: title, pg: '1' });
-  const response = await fetch(url.toString(), {
-    headers: { 'User-Agent': UA, ...(source.headers || {}) },
-    signal: mergeSignal(signal, timeoutMs),
-    cache: 'no-store',
-  });
-  // Anything that is not a real answer must throw: an HTTP error or a broken
-  // JSON body is "could not ask", NOT "this source does not have the title".
-  if (!response.ok) throw new Error(`search HTTP ${response.status}`);
-  const data: any = await response.json();
-  const list: any[] = Array.isArray(data?.list) ? data.list : [];
+  let list: any[];
+  if (isTianyaSource(source)) {
+    const response = await fetch(buildTianyaSearchUrl(title, 1), {
+      headers: { 'User-Agent': UA, ...(source.headers || {}) },
+      signal: mergeSignal(signal, timeoutMs),
+      cache: 'no-store',
+    });
+    if (!response.ok) throw new Error(`search HTTP ${response.status}`);
+    list = parseTianyaSearchHtml(await response.text(), source.id);
+  } else {
+    const url = buildUrl(source, source.searchPath || '', { ac: 'detail', wd: title, pg: '1' });
+    const response = await fetch(url.toString(), {
+      headers: { 'User-Agent': UA, ...(source.headers || {}) },
+      signal: mergeSignal(signal, timeoutMs),
+      cache: 'no-store',
+    });
+    // Anything that is not a real answer must throw: an HTTP error or a broken
+    // JSON body is "could not ask", NOT "this source does not have the title".
+    if (!response.ok) throw new Error(`search HTTP ${response.status}`);
+    const data: any = await response.json();
+    list = Array.isArray(data?.list) ? data.list : [];
+  }
   const variantPattern = /(解说|预告|花絮|片段|速看|混剪|盘点|彩蛋)/;
   const queryIsVariant = variantPattern.test(title);
   let best: any = null;

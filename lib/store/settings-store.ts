@@ -92,6 +92,22 @@ function getEnvSubscriptions(customValue?: string): SourceSubscription[] {
 
   return [];
 }
+
+// Existing installs keep their saved source list in localStorage.  Make sure
+// the built-in upstreams are present there too, without overriding any setting
+// the user already has (same id or same base URL stays untouched).
+function withBuiltinSources(sources: VideoSource[], builtins: VideoSource[]): VideoSource[] {
+  const ids = new Set(sources.map(source => source.id));
+  const urls = new Set(
+    sources.map(source => source.baseUrl.replace(/\/+$/, '').toLowerCase())
+  );
+  const missing = builtins.filter(source => {
+    const url = source.baseUrl.replace(/\/+$/, '').toLowerCase();
+    return !ids.has(source.id) && !urls.has(url);
+  });
+  return missing.length > 0 ? [...sources, ...missing] : sources;
+}
+
 // Debugging helper
 // console.log("Environment Subscriptions:", getEnvSubscriptions());
 
@@ -176,7 +192,7 @@ export const settingsStore = {
 
       // Validate that parsed data has all required properties
       return {
-        sources: validSources,
+        sources: withBuiltinSources(validSources, DEFAULT_SOURCES),
         premiumSources: validPremiumSources,
         subscriptions: mergedSubscriptions.filter((s: any) => s && s.id && s.name && s.url),
         sortBy: parsed.sortBy || 'default',
