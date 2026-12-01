@@ -25,7 +25,7 @@ export function SearchForm({
   placeholder,
 }: SearchFormProps) {
   return (
-    <div className="max-w-3xl mx-auto">
+    <div className="yt-search max-w-[600px] mx-auto">
       <SearchBox
         onSearch={onSearch}
         onClear={onClear}

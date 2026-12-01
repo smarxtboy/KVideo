@@ -17,10 +17,12 @@ import {
     horizontalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { SortableTag, Tag } from './SortableTag';
+import type { TagGroupView } from './hooks/useTagManager';
 import { useState, useRef, useEffect } from 'react';
 
 interface TagListProps {
     tags: Tag[];
+    groups?: TagGroupView[];
     selectedTag: string;
     showTagManager: boolean;
     justAddedTag: boolean;
@@ -32,6 +34,7 @@ interface TagListProps {
 
 export function TagList({
     tags,
+    groups,
     selectedTag,
     showTagManager,
     justAddedTag,
@@ -71,14 +74,12 @@ export function TagList({
         if (!container) return;
 
         const handleWheel = (e: WheelEvent) => {
-            // Check if it's a vertical scroll (mostly deltaY) and negligible horizontal scroll
             if (e.deltaY !== 0 && Math.abs(e.deltaX) < Math.abs(e.deltaY)) {
                 e.preventDefault();
                 container.scrollLeft += e.deltaY;
             }
         };
 
-        // Add passive: false to allow preventDefault
         container.addEventListener('wheel', handleWheel, { passive: false });
 
         return () => {
@@ -97,6 +98,31 @@ export function TagList({
 
     const activeTag = tags.find((t) => t.id === activeId);
 
+    // 分组浏览：精选 / 影片类型 / 制片地区 / 剧集类型 / 自定义
+    if (!showTagManager && groups && groups.length > 0) {
+        return (
+            <div className="mb-8 space-y-2.5">
+                {groups.map(group => (
+                    <div key={group.key} className="tag-group-row">
+                        <span className="tag-group-label">{group.name}</span>
+                        <div className="tag-group-items">
+                            {group.tags.map(tag => (
+                                <button
+                                    key={tag.id}
+                                    onClick={() => onTagSelect(tag.id)}
+                                    className={`yt-chip ${selectedTag === tag.id ? 'yt-chip-active' : ''}`}
+                                    title={tag.label}
+                                >
+                                    {tag.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                ))}
+            </div>
+        );
+    }
+
     return (
         <DndContext
             sensors={sensors}
@@ -104,9 +130,12 @@ export function TagList({
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
         >
+            <div className="mb-2 flex items-center gap-2 text-xs text-[var(--text-color-secondary)]">
+                <span>拖动排序 · 点 × 删除</span>
+            </div>
             <div
                 ref={scrollContainerRef}
-                className="mb-8 flex items-center gap-3 overflow-x-auto pb-3 pt-2 px-1 scrollbar-hide"
+                className="mb-8 flex flex-wrap items-center gap-3 overflow-x-auto pb-3 pt-2 px-1 scrollbar-hide"
             >
                 <SortableContext
                     items={tags.map((t) => t.id)}

@@ -6,8 +6,8 @@
 // Disable SSL verification for video sources with invalid certificates
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
-const REQUEST_TIMEOUT = 15000;
-const MAX_RETRIES = 3;
+const REQUEST_TIMEOUT = 10000;
+const MAX_RETRIES = 1;
 const RETRY_DELAY = 200;
 
 /**

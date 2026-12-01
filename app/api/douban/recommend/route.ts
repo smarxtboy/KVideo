@@ -2,15 +2,19 @@ import { NextResponse } from 'next/server';
 
 export const runtime = 'edge';
 
+const SORTS = new Set(['recommend', 'time', 'rank']);
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const tag = searchParams.get('tag') || '热门';
   const pageLimit = searchParams.get('page_limit') || '20';
   const pageStart = searchParams.get('page_start') || '0';
   const type = searchParams.get('type') || 'movie'; // movie or tv
+  const sortParam = searchParams.get('sort') || 'recommend';
+  const sort = SORTS.has(sortParam) ? sortParam : 'recommend';
 
   try {
-    const url = `https://movie.douban.com/j/search_subjects?type=${type}&tag=${encodeURIComponent(tag)}&sort=recommend&page_limit=${pageLimit}&page_start=${pageStart}`;
+    const url = `https://movie.douban.com/j/search_subjects?type=${type}&tag=${encodeURIComponent(tag)}&sort=${sort}&page_limit=${pageLimit}&page_start=${pageStart}`;
 
     const response = await fetch(url, {
       headers: {

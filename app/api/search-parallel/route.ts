@@ -11,6 +11,28 @@ import { getSourceName } from '@/lib/utils/source-names';
 
 export const runtime = 'edge';
 
+// Limit how many upstream sources are queried at the same time.
+// The proxy pool is small; firing 56+ requests at once collapses the tunnel and
+// every source times out, which looks like "no results" in the UI.
+const SEARCH_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<void>
+): Promise<void> {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+}
+
+
 export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
 
@@ -57,7 +79,7 @@ export async function POST(request: NextRequest) {
         let totalVideosFound = 0;
 
         // Search all sources in PARALLEL - don't wait for all to finish
-        const searchPromises = sources.map(async (source: any) => {
+        await mapWithConcurrency(sources, SEARCH_CONCURRENCY, async (source: any) => {
           const startTime = performance.now(); // Track start time
           try {
 
@@ -113,8 +135,6 @@ export async function POST(request: NextRequest) {
           }
         });
 
-        // Wait for all sources to complete
-        await Promise.all(searchPromises);
 
 
 

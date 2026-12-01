@@ -1,0 +1,73 @@
+/**
+ * 首页标签分类定义
+ *
+ * 说明：标签并非随意堆砌，全部按豆瓣 search_subjects 逐条实测过。
+ * - 精选 / 地区标签：sort=recommend 即可返回 20 条
+ * - 影片类型标签：recommend 排序下大多只有 0~2 条，必须用 sort=rank 才能拿到整页结果
+ * - 电视剧只保留实测有结果的剧集类型，避免出现空列表
+ */
+
+export type TagGroupKey = 'featured' | 'genre' | 'region' | 'series' | 'custom';
+export type TagSort = 'recommend' | 'time' | 'rank';
+
+export interface TagDef {
+  id: string;
+  label: string;
+  value: string;
+  group: TagGroupKey;
+  sort?: TagSort;
+}
+
+export interface TagGroupDef {
+  key: TagGroupKey;
+  name: string;
+  tags: TagDef[];
+}
+
+const make = (label: string, group: TagGroupKey, sort?: TagSort): TagDef => ({
+  id: label === '热门' ? 'popular' : `tag_${label}`,
+  label,
+  value: label,
+  group,
+  ...(sort ? { sort } : {}),
+});
+
+const MOVIE_FEATURED = ['热门', '最新', '豆瓣高分', '冷门佳片'];
+
+const MOVIE_GENRES = [
+  '剧情', '喜剧', '动作', '爱情', '科幻', '动画', '悬疑', '惊悚', '恐怖',
+  '纪录片', '短片', '情色', '音乐', '歌舞', '家庭', '儿童', '传记', '历史',
+  '战争', '犯罪', '西部', '奇幻', '冒险', '灾难', '武侠', '古装', '运动',
+  '同性', '黑色电影',
+];
+
+const MOVIE_REGIONS = [
+  '华语', '欧美', '韩国', '日本', '中国大陆', '美国', '中国香港', '中国台湾',
+  '英国', '法国', '德国', '意大利', '西班牙', '印度', '俄罗斯', '澳大利亚',
+  '泰国', '加拿大',
+];
+
+const TV_SERIES = ['国产剧', '港剧', '日剧', '韩剧', '美剧', '英剧'];
+const TV_TOPICS = ['综艺', '纪录片'];
+
+export const MOVIE_TAG_GROUPS: TagGroupDef[] = [
+  { key: 'featured', name: '精选', tags: MOVIE_FEATURED.map(t => make(t, 'featured')) },
+  { key: 'genre', name: '影片类型', tags: MOVIE_GENRES.map(t => make(t, 'genre', 'rank')) },
+  { key: 'region', name: '制片地区', tags: MOVIE_REGIONS.map(t => make(t, 'region')) },
+];
+
+export const TV_TAG_GROUPS: TagGroupDef[] = [
+  { key: 'featured', name: '精选', tags: [make('热门', 'featured')] },
+  { key: 'series', name: '剧集类型', tags: TV_SERIES.map(t => make(t, 'series')) },
+  { key: 'genre', name: '题材', tags: TV_TOPICS.map(t => make(t, 'genre')) },
+];
+
+export const CUSTOM_GROUP_NAME = '自定义';
+
+export function getTagGroups(type: 'movie' | 'tv'): TagGroupDef[] {
+  return type === 'tv' ? TV_TAG_GROUPS : MOVIE_TAG_GROUPS;
+}
+
+export function getDefaultTags(type: 'movie' | 'tv'): TagDef[] {
+  return getTagGroups(type).flatMap(g => g.tags);
+}

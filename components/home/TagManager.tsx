@@ -3,9 +3,11 @@ import { DragEndEvent } from '@dnd-kit/core';
 import { TagInput } from './TagInput';
 import { TagList } from './TagList';
 import { Tag } from './SortableTag';
+import type { TagGroupView } from './hooks/useTagManager';
 
 interface TagManagerProps {
   tags: Tag[];
+  groups?: TagGroupView[];
   selectedTag: string;
   showTagManager: boolean;
   newTagInput: string;
@@ -23,6 +25,7 @@ interface TagManagerProps {
 
 export function TagManager({
   tags,
+  groups,
   selectedTag,
   showTagManager,
   newTagInput,
@@ -77,6 +80,7 @@ export function TagManager({
       ) : (
         <TagList
           tags={tags}
+          groups={groups}
           selectedTag={selectedTag}
           showTagManager={showTagManager}
           justAddedTag={justAddedTag}

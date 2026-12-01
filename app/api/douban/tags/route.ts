@@ -1,33 +1,39 @@
 import { NextResponse } from 'next/server';
+import { getTagGroups } from '@/lib/constants/tag-categories';
 
 export const runtime = 'edge';
 
+/**
+ * 首页标签接口
+ *
+ * 早期实现直接代理豆瓣 /j/search_tags，只返回 8 个标签（热门/最新/豆瓣高分/
+ * 冷门佳片/华语/欧美/韩国/日本）。现在改为返回本地整理并实测过的分组标签，
+ * 同时保留顶层 tags 数组，兼容旧调用方。
+ *
+ * 豆瓣标签本身不会频繁变化，接口不再依赖外网，响应也更快。
+ */
 export async function GET(request: Request) {
-    const { searchParams } = new URL(request.url);
-    const type = searchParams.get('type') || 'movie'; // movie or tv
+  const { searchParams } = new URL(request.url);
+  const type = searchParams.get('type') === 'tv' ? 'tv' : 'movie';
 
-    try {
-        const url = `https://movie.douban.com/j/search_tags?type=${type}&source=index`;
+  const groups = getTagGroups(type).map(group => ({
+    key: group.key,
+    name: group.name,
+    tags: group.tags.map(tag => ({
+      id: tag.id,
+      label: tag.label,
+      value: tag.value,
+      group: tag.group,
+      ...(tag.sort ? { sort: tag.sort } : {}),
+    })),
+  }));
 
-        const response = await fetch(url, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-                'Referer': 'https://movie.douban.com/',
-            },
-            next: { revalidate: 86400 }, // Cache tags for 24 hours
-        });
+  const tags = groups.flatMap(group => group.tags.map(tag => tag.label));
 
-        if (!response.ok) {
-            throw new Error(`Douban API returned ${response.status}`);
-        }
-
-        const data = await response.json();
-        return NextResponse.json(data);
-    } catch (error) {
-        console.error('Douban Tags API error:', error);
-        return NextResponse.json(
-            { tags: [], error: 'Failed to fetch tags' },
-            { status: 500 }
-        );
-    }
+  return NextResponse.json({
+    version: 2,
+    type,
+    tags,
+    groups,
+  });
 }

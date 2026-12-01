@@ -151,11 +151,11 @@ function PlayerContent() {
   }, [videoData, currentEpisode, isReversed, router, searchParams]); // handleEpisodeClick is not memoized, but uses stable hooks setters. wait, handleEpisodeClick is inline too!
 
   return (
-    <div className="min-h-screen bg-[var(--bg-color)]">
+    <div className="yt-watch-page min-h-screen bg-[var(--bg-color)]">
       {/* Glass Navbar */}
       <PlayerNavbar isPremium={isPremium} />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-20">
+      <main className="mx-auto w-full max-w-[1754px] px-4 sm:px-6 pb-20 pt-2">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20">
             <div className="animate-spin rounded-full h-16 w-16 border-4 border-[var(--accent-color)] border-t-transparent mb-4"></div>
@@ -168,9 +168,9 @@ function PlayerContent() {
             onRetry={fetchVideoDetails}
           />
         ) : (
-          <div className="grid lg:grid-cols-3 gap-6">
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_402px]">
             {/* Video Player Section */}
-            <div className="lg:col-span-2 space-y-6">
+            <div className="min-w-0 space-y-6">
               <VideoPlayer
                 playUrl={playUrl}
                 videoId={videoId || undefined}
@@ -210,8 +210,8 @@ function PlayerContent() {
             </div>
 
             {/* Sidebar with sticky wrapper */}
-            <div className="lg:col-span-1">
-              <div className="lg:sticky lg:top-32 space-y-6">
+            <div className="min-w-0">
+              <div className="xl:sticky xl:top-24 space-y-6">
                 {/* Mobile Tabs */}
                 {groupedSources.length > 0 && (
                   <SegmentedControl

@@ -1,0 +1,324 @@
+/* ============================================================
+   YouTube 风格主题层
+   只做两件事：1) 覆盖既有 CSS 变量 2) 提供少量结构类
+   组件按原样工作，颜色/圆角/字体一处切换
+   ============================================================ */
+
+:root {
+  --yt-bg: #ffffff;
+  --yt-surface: #f9f9f9;
+  --yt-surface-2: #f2f2f2;
+  --yt-hover: rgba(0, 0, 0, 0.05);
+  --yt-text: #0f0f0f;
+  --yt-text-2: #606060;
+  --yt-border: #e5e5e5;
+  --yt-red: #ff0000;
+  --yt-red-hover: #cc0000;
+  --yt-radius: 12px;
+  --yt-masthead: 56px;
+
+  /* ---- 覆盖 KVideo 原有变量 ---- */
+  --bg-color-light: var(--yt-bg);
+  --bg-image-light: none;
+  --text-color-light: var(--yt-text);
+  --text-color-secondary-light: var(--yt-text-2);
+  --accent-color-light: var(--yt-red);
+  --glass-bg-light: var(--yt-bg);
+  --glass-border-light: var(--yt-border);
+  --shadow-color-light: transparent;
+  --background: var(--yt-bg);
+  --foreground: var(--yt-text);
+
+  --radius-2xl: var(--yt-radius);
+  --radius-xl: 10px;
+  --shadow-sm: none;
+  --shadow-md: none;
+  --transition-fluid: 0.15s ease;
+
+  --font-family-system: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Noto Sans SC", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+}
+
+.dark {
+  --yt-bg: #0f0f0f;
+  --yt-surface: #212121;
+  --yt-surface-2: #272727;
+  --yt-hover: rgba(255, 255, 255, 0.1);
+  --yt-text: #f1f1f1;
+  --yt-text-2: #aaaaaa;
+  --yt-border: #303030;
+}
+
+body.dark,
+.dark body {
+  --bg-color-dark: #0f0f0f;
+  --bg-image-dark: none;
+  --text-color-dark: #f1f1f1;
+  --text-color-secondary-dark: #aaaaaa;
+  --accent-color-dark: var(--yt-red);
+  --glass-bg-dark: #0f0f0f;
+  --glass-border-dark: #272727;
+  --shadow-color-dark: transparent;
+  --background: #0f0f0f;
+  --foreground: #f1f1f1;
+}
+
+/* ---------- 顶栏 ---------- */
+.yt-masthead {
+  position: sticky;
+  top: 0;
+  z-index: 2000;
+  height: var(--yt-masthead);
+  background: var(--bg-color);
+  border-bottom: 1px solid var(--glass-border);
+}
+.yt-masthead-inner {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+}
+.yt-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.yt-brand { display: flex; align-items: center; gap: 6px; text-decoration: none; color: var(--text-color); }
+.yt-logo {
+  width: 30px; height: 21px; border-radius: 6px; background: var(--yt-red);
+  color: #fff; font-size: 12px; font-weight: 700;
+  display: grid; place-items: center; flex: 0 0 auto;
+}
+.yt-brand-name { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; white-space: nowrap; }
+.yt-right { display: flex; align-items: center; gap: 4px; }
+
+.yt-icon-btn {
+  width: 40px; height: 40px; border-radius: 50%;
+  display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--text-color);
+  cursor: pointer; transition: background 0.15s ease;
+}
+.yt-icon-btn:hover { background: var(--yt-hover); }
+
+.yt-right > a,
+.yt-right > button,
+.yt-right > div > button {
+  width: 40px; height: 40px; border-radius: 50%;
+  border: 0 !important; background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-color);
+}
+.yt-right > a:hover,
+.yt-right > button:hover,
+.yt-right > div > button:hover { background: var(--yt-hover) !important; }
+
+/* ---------- 搜索框 ---------- */
+.yt-search form {
+  height: 40px;
+  border: 1px solid var(--glass-border);
+  border-radius: 20px;
+  background: var(--bg-color);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+.yt-search form:focus-within { border-color: var(--accent-color); }
+.yt-search input {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-size: 15px !important;
+  color: var(--text-color);
+}
+.yt-search button[type="submit"] {
+  border-radius: 0 !important;
+  height: 100%;
+  background: var(--yt-surface-2) !important;
+  color: var(--text-color) !important;
+}
+
+/* ---------- 卡片 ---------- */
+.yt-card { display: block; text-decoration: none; color: inherit; }
+.yt-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--yt-radius);
+  overflow: hidden;
+  background: var(--yt-surface-2);
+}
+.yt-thumb img { transition: transform 0.25s ease; }
+.yt-card:hover .yt-thumb img { transform: scale(1.03); }
+.yt-thumb-fallback {
+  width: 100%; height: 100%;
+  display: grid; place-items: center;
+  color: var(--text-color-secondary);
+  font-size: 13px;
+}
+.yt-rate {
+  position: absolute; right: 8px; bottom: 8px;
+  background: rgba(0, 0, 0, 0.8); color: #fff;
+  font-size: 12px; font-weight: 500;
+  padding: 1px 4px; border-radius: 4px;
+  display: flex; align-items: center; gap: 3px;
+}
+.yt-card-meta { display: flex; gap: 12px; padding-top: 12px; }
+.yt-avatar {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: var(--yt-red); color: #fff;
+  display: grid; place-items: center;
+  font-size: 14px; font-weight: 700; flex: 0 0 auto;
+}
+.yt-card-text { min-width: 0; }
+.yt-card-title {
+  font-size: 16px; line-height: 22px; font-weight: 400;
+  color: var(--text-color);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.yt-card:hover .yt-card-title { color: var(--text-color); }
+.yt-card-sub {
+  font-size: 12px; line-height: 18px; margin-top: 2px;
+  color: var(--text-color-secondary);
+}
+
+@media (max-width: 640px) {
+  .yt-brand-name { display: none; }
+  .yt-masthead-inner { padding: 0 8px; gap: 8px; }
+}
+
+/* ---------- 字体强制（Tailwind preflight 会覆盖 body 字体） ---------- */
+html,
+body {
+  font-family: var(--font-family-system) !important;
+}
+
+/* ---------- Chip 行 ---------- */
+.yt-chip {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--yt-surface-2);
+  color: var(--text-color);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.yt-chip:hover { background: var(--yt-hover); }
+.yt-chip-active,
+.yt-chip-active:hover {
+  background: var(--text-color);
+  color: var(--bg-color);
+}
+
+/* 主题切换器：去掉白色胶囊，只留图标 */
+.yt-right > div {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 2px;
+}
+.yt-right > div button {
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: var(--text-color) !important;
+}
+.yt-right > div button:hover { background: var(--yt-hover) !important; }
+.yt-right > div button[class*="accent"],
+.yt-right > div button[aria-pressed="true"] {
+  background: var(--yt-surface-2) !important;
+  color: var(--text-color) !important;
+}
+
+/* ---------- 播放页：YouTube 宽屏观看布局 ---------- */
+.yt-player-shell {
+  padding: 0 !important;
+  background: #000 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+}
+
+.yt-player-shell .kvideo-container {
+  border-radius: 12px !important;
+}
+
+/* 桌面端让主视频列尽可能宽，右侧选集列固定 402px（YouTube watch 布局） */
+@media (min-width: 1024px) {
+  .yt-player-shell {
+    width: 100%;
+  }
+}
+
+@media (max-width: 1023px) {
+  .yt-player-shell {
+    border-radius: 10px !important;
+  }
+
+  .yt-player-shell .kvideo-container {
+    border-radius: 10px !important;
+  }
+}
+
+/* 播放页桌面端隐藏左右浮动侧栏按钮，避免覆盖 1280px 主视频 */
+@media (min-width: 1024px) {
+  .yt-watch-page > button[aria-label="打开收藏夹"],
+  .yt-watch-page > button[aria-label="打开观看历史"] {
+    display: none;
+  }
+}
+
+/* ===== 首页分组标签（参考影视 App 的分类 / 类型 / 地区三行结构） ===== */
+.tag-group-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tag-group-label {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 68px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #000;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.tag-group-items {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .tag-group-row {
+    gap: 8px;
+  }
+
+  .tag-group-label {
+    min-width: 56px;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .tag-group-items {
+    gap: 6px;
+  }
+}

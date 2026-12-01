@@ -26,7 +26,7 @@ export async function processSearchStream({
     let timeoutId: NodeJS.Timeout | null = null;
     let isCompleted = false;
 
-    // Auto-complete if no progress for 3 seconds
+    // Auto-complete only after 60s without progress
     const resetTimeout = () => {
         if (timeoutId) clearTimeout(timeoutId);
 
@@ -36,7 +36,7 @@ export async function processSearchStream({
                 isCompleted = true;
                 onComplete();
             }
-        }, 3000);
+        }, 60000);
     };
 
     try {
