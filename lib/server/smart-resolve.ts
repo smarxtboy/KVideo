@@ -720,10 +720,11 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
           completed += 1;
           if (result) probed.push(result);
           const hasUhd = probed.some(item => item.quality.height >= 1080);
-          // Stop as soon as a verified 1080P source exists; otherwise keep
-          // probing up to 10 candidates so a lower-bitrate first hit cannot
-          // hide a better source further down the list.
-          if ((hasUhd && completed >= 4) || completed >= Math.min(8, candidates.length)) {
+          // Stop as soon as a verified 1080P source exists; otherwise probe every
+          // candidate (up to the 12-candidate cap and the 11s budget) so a
+          // high-quality source late in the list is not missed.
+          const probeTarget = hasUhd ? 4 : candidates.length;
+          if (completed >= Math.min(probeTarget, candidates.length)) {
             releaseEarly?.();
           }
           return result;
@@ -739,6 +740,29 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
       } finally {
         clearTimeout(globalTimer);
         controller.abort();
+      }
+
+      // Transient proxy/upstream congestion can make every probe fail in one
+      // burst. Give the top candidates one short second chance before giving up.
+      if (ranked.length === 0 && candidates.length > 0) {
+        const retryController = new AbortController();
+        const retryTimer = setTimeout(() => retryController.abort(), 7000);
+        try {
+          const retried: SmartSourceResult[] = [];
+          await mapLimit(candidates.slice(0, 4), 2, async candidate => {
+            const source = byId.get(candidate.source);
+            if (!source) return null;
+            const result = await probeCandidate(candidate, source, episodeIndex, retryController.signal);
+            if (result) retried.push(result);
+            return result;
+          });
+          ranked = [...retried].sort((a, b) => b.score - a.score);
+        } catch {
+          // keep the empty result
+        } finally {
+          clearTimeout(retryTimer);
+          retryController.abort();
+        }
       }
 
       const current = ranked.find(

@@ -282,7 +282,7 @@ function PlayerContent() {
         const shouldSwitch =
           !isCurrent &&
           (reason === 'error' ||
-            (elapsed < 25000 &&
+            (elapsed < 40000 &&
               bestRank >= 720 &&
               (bestRank >= currentRank + 240 || (currentRank <= 0 && bestRank >= 720))));
 
