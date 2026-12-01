@@ -19,6 +19,7 @@ interface VideoPlayerProps {
   onNextEpisode?: () => void;
   isReversed?: boolean;
   isPremium?: boolean;
+  onPlaybackError?: (error: string) => void;
 }
 
 export function VideoPlayer({
@@ -29,7 +30,8 @@ export function VideoPlayer({
   totalEpisodes,
   onNextEpisode,
   isReversed = false,
-  isPremium = false
+  isPremium = false,
+  onPlaybackError
 }: VideoPlayerProps) {
   const [videoError, setVideoError] = useState<string>('');
   const [useProxy, setUseProxy] = useState(false);
@@ -165,6 +167,7 @@ export function VideoPlayer({
     }
 
     setVideoError(error);
+    onPlaybackError?.(error);
   };
 
   const handleRetry = () => {

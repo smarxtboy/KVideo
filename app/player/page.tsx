@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState, useCallback } from 'react';
+import { Suspense, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { VideoPlayer } from '@/components/player/VideoPlayer';
@@ -16,6 +16,29 @@ import { PlayerNavbar } from '@/components/player/PlayerNavbar';
 import { settingsStore } from '@/lib/store/settings-store';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import Image from 'next/image';
+
+function extractM3u8(playUrl: string): string {
+  if (!playUrl) return '';
+  for (const line of playUrl.split('$$$')) {
+    for (const episode of line.split('#')) {
+      const sep = episode.indexOf('$');
+      const url = sep >= 0 ? episode.slice(sep + 1) : '';
+      if (url.includes('.m3u8')) return url;
+    }
+  }
+  return '';
+}
+
+async function isManifestPlayable(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, { cache: 'no-store' });
+    if (!res.ok) return false;
+    const text = await res.text();
+    return text.trimStart().startsWith('#EXTM3U');
+  } catch {
+    return false;
+  }
+}
 
 function PlayerContent() {
   const searchParams = useSearchParams();
@@ -36,6 +59,9 @@ function PlayerContent() {
 
   // Mobile tab state
   const [activeTab, setActiveTab] = useState<'episodes' | 'info' | 'sources'>('episodes');
+
+  // Only try the cross-source fallback once per page load to avoid loops.
+  const fallbackTriedRef = useRef(false);
 
   // Sync with store changes if any (though usually it's one-way from UI to store)
   useEffect(() => {
@@ -150,6 +176,101 @@ function PlayerContent() {
     }
   }, [videoData, currentEpisode, isReversed, router, searchParams]); // handleEpisodeClick is not memoized, but uses stable hooks setters. wait, handleEpisodeClick is inline too!
 
+  const handlePlaybackError = useCallback(async () => {
+    if (fallbackTriedRef.current) return;
+    fallbackTriedRef.current = true;
+
+    const query = (videoData?.vod_name || title || '').trim();
+    if (!query || searchParams.get('fallback') === '1') return;
+
+    try {
+      const settings = settingsStore.getSettings();
+      const available = [...settings.sources, ...settings.premiumSources]
+        .filter((item: any) => item && item.id && item.id !== source);
+
+      // Prefer sources that have been reliable in practice, then the rest.
+      const preferred = ['ruyi', 'ikun', 'modu', 'hongniu', 'jisu', 'maoyan', 'iqiyi'];
+      const ordered = [
+        ...preferred.map(id => available.find((item: any) => item.id === id)).filter(Boolean),
+        ...available.filter((item: any) => !preferred.includes(item.id)),
+      ].slice(0, 12) as any[];
+
+      if (ordered.length === 0) return;
+
+      const controller = new AbortController();
+      const response = await fetch('/api/search-parallel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, sources: ordered, page: 1 }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) return;
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let checked = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+
+        for (const block of blocks) {
+          const dataLine = block.split('\n').find(line => line.startsWith('data: '));
+          if (!dataLine) continue;
+          let event: any;
+          try {
+            event = JSON.parse(dataLine.slice(6));
+          } catch {
+            continue;
+          }
+          if (event.type !== 'videos' || !Array.isArray(event.videos)) continue;
+
+          for (const video of event.videos) {
+            if (checked >= 4) break;
+            const playUrl = extractM3u8(video.vod_play_url || '');
+            if (!playUrl) continue;
+            checked += 1;
+            if (await isManifestPlayable(playUrl)) {
+              controller.abort();
+              const params = new URLSearchParams();
+              params.set('id', String(video.vod_id));
+              params.set('source', video.source || event.source);
+              params.set('title', video.vod_name || query);
+              params.set('fallback', '1');
+              router.replace(`/player?${params.toString()}`);
+              return;
+            }
+          }
+          if (checked >= 4) break;
+        }
+        if (checked >= 4) break;
+      }
+    } catch {
+      // Aborted after a match, or the search failed; keep the normal error UI.
+    }
+  }, [videoData?.vod_name, title, source, searchParams, router]);
+
+  // Preflight the manifest so a region-blocked source fails over in seconds
+  // instead of leaving Hls.js retrying at 0:00 for a minute or more.
+  useEffect(() => {
+    if (!playUrl || fallbackTriedRef.current) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const playable = await isManifestPlayable(playUrl);
+      if (!cancelled && !playable) {
+        handlePlaybackError();
+      }
+    }, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [playUrl, handlePlaybackError]);
+
   return (
     <div className="yt-watch-page min-h-screen bg-[var(--bg-color)]">
       {/* Glass Navbar */}
@@ -180,6 +301,7 @@ function PlayerContent() {
                 onNextEpisode={handleNextEpisode}
                 isReversed={isReversed}
                 isPremium={isPremium}
+                onPlaybackError={handlePlaybackError}
               />
               <div className="hidden lg:block">
                 <VideoMetadata

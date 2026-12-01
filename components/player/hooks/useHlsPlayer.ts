@@ -162,6 +162,18 @@ export function useHlsPlayer({
 
                 hls.on(Hls.Events.ERROR, (event, data) => {
                     if (data.fatal) {
+                        // HTTP 4xx from the manifest/level endpoint is not recoverable:
+                        // retrying only makes the UI sit at 0:00 for a minute or more.
+                        const httpStatus = (data as any).response?.code;
+                        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && httpStatus >= 400) {
+                            onError?.(
+                                httpStatus === 403
+                                    ? '该来源限制当前网络区域（HTTP 403），正在尝试其他来源'
+                                    : `该来源的视频清单不可用（HTTP ${httpStatus}），正在尝试其他来源`
+                            );
+                            hls?.destroy();
+                            return;
+                        }
                         switch (data.type) {
                             case Hls.ErrorTypes.NETWORK_ERROR:
                                 networkErrorRetries++;
