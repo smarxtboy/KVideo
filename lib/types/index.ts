@@ -109,6 +109,14 @@ export interface FavoriteItem {
   remarks?: string; // e.g., episode info
 }
 
+// User-created playlist
+export interface Playlist {
+  id: string;
+  name: string;
+  createdAt: number;
+  items: FavoriteItem[];
+}
+
 // API Response Structures
 export interface ApiSearchResponse {
   code: number;

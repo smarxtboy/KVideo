@@ -56,7 +56,7 @@ export function FavoritesItem({ item, onRemove, isPremium = false }: FavoritesIt
                             <img
                                 src={item.poster}
                                 alt={item.title}
-                                className="w-full h-full object-cover"
+                                className="relative z-10 w-full h-full object-cover"
                                 referrerPolicy="no-referrer"
                                 onError={(e) => {
                                     const target = e.currentTarget as HTMLImageElement;
@@ -65,7 +65,7 @@ export function FavoritesItem({ item, onRemove, isPremium = false }: FavoritesIt
                             />
                         ) : null}
                         {/* Fallback icon */}
-                        <div className="absolute inset-0 flex items-center justify-center -z-10">
+                        <div className="absolute inset-0 z-0 flex items-center justify-center">
                             <Icons.Film size={32} className="text-[var(--text-color-secondary)] opacity-30" />
                         </div>
                     </div>

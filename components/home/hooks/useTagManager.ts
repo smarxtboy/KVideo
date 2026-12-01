@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { DragEndEvent } from '@dnd-kit/core';
 import { arrayMove } from '@dnd-kit/sortable';
 import type { TagGroupKey, TagSort } from '@/lib/constants/tag-categories';
@@ -36,6 +37,7 @@ function normalizeTag(tag: any): ManagedTag {
 }
 
 export function useTagManager() {
+    const searchParams = useSearchParams();
     const [contentType, setContentType] = useState<'movie' | 'tv'>('movie');
     const [selectedTag, setSelectedTag] = useState(DEFAULT_TAG.id);
     const [tags, setTags] = useState<ManagedTag[]>([]);
@@ -45,6 +47,19 @@ export function useTagManager() {
     const [justAddedTag, setJustAddedTag] = useState(false);
 
     const storageKey = `${STORAGE_KEY_PREFIX}${contentType}`;
+
+    useEffect(() => {
+        setContentType(searchParams.get('type') === 'tv' ? 'tv' : 'movie');
+    }, [searchParams]);
+
+    const changeContentType = useCallback((type: 'movie' | 'tv') => {
+        setContentType(type);
+        if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('type', type);
+            window.history.replaceState(null, '', url.toString());
+        }
+    }, []);
 
     const fetchDefaultTags = async (type: 'movie' | 'tv'): Promise<ManagedTag[]> => {
         const response = await fetch(`/api/douban/tags?type=${type}`);
@@ -201,7 +216,7 @@ export function useTagManager() {
         showTagManager,
         justAddedTag,
         isLoadingTags,
-        setContentType,
+        setContentType: changeContentType,
         setSelectedTag,
         setNewTagInput,
         setShowTagManager,

@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Icons } from '@/components/ui/Icon';
 import { siteConfig } from '@/lib/config/site-config';
+import { SideMenu } from './SideMenu';
 
 interface NavbarProps {
     onReset: () => void;
@@ -15,11 +16,7 @@ export function Navbar({ onReset, isPremiumMode = false }: NavbarProps) {
         <nav className="yt-masthead">
             <div className="yt-masthead-inner">
                 <div className="yt-left">
-                    <button className="yt-icon-btn" aria-label="菜单" type="button">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z" />
-                        </svg>
-                    </button>
+                    <SideMenu isPremium={isPremiumMode} onNavigate={onReset} />
                     <Link href={isPremiumMode ? '/premium' : '/'} className="yt-brand" onClick={onReset}>
                         <span className="yt-logo">K</span>
                         <span className="yt-brand-name">{siteConfig.name}</span>

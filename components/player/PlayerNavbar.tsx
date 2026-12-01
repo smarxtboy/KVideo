@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Icons } from '@/components/ui/Icon';
 import { siteConfig } from '@/lib/config/site-config';
+import { SideMenu } from '@/components/layout/SideMenu';
 
 export function PlayerNavbar({ isPremium }: { isPremium?: boolean }) {
     const router = useRouter();
@@ -14,6 +15,7 @@ export function PlayerNavbar({ isPremium }: { isPremium?: boolean }) {
             <div className="max-w-[1754px] mx-auto bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-[var(--radius-2xl)] shadow-[var(--shadow-sm)] px-4 sm:px-6 py-4">
                 <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+                        <SideMenu isPremium={isPremium} />
                         <button
                             onClick={() => router.push(isPremium ? '/premium' : '/')}
                             className="flex items-center justify-center hover:opacity-80 transition-opacity flex-shrink-0 cursor-pointer"
