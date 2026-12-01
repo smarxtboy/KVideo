@@ -42,6 +42,9 @@ export interface SmartResolveInput {
   sources?: VideoSource[];
   maxCandidates?: number;
   force?: boolean;
+  deep?: boolean;
+  exclude?: string[];
+  excludeSources?: string[];
 }
 
 export interface SmartResolveOutput {
@@ -52,6 +55,11 @@ export interface SmartResolveOutput {
   attempted: number;
   elapsedMs: number;
   cached: boolean;
+  tried: string[];
+  searched: string[];
+  exhausted: boolean;
+  totalSources: number;
+  deep?: boolean;
   error?: string;
 }
 
@@ -67,6 +75,7 @@ const UA =
 
 const PREFERRED_SOURCES = [
   'modu',
+  'moduzy',
   'ruyi',
   'ikun',
   'hongniu',
@@ -90,9 +99,32 @@ const PREFERRED_SOURCES = [
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_MAX = 240;
-const PROBE_CONCURRENCY = 4;
-const PROBE_BUDGET_MS = 11000;
-const SEARCH_BUDGET_MS = 6000;
+const DETAIL_TTL_MS = 5 * 60 * 1000;
+const DETAIL_CACHE_MAX = 400;
+
+const FAST_PROBE_CONCURRENCY = 8;
+const DEEP_PROBE_CONCURRENCY = 12;
+const FAST_PROBE_BUDGET_MS = 10000;
+const DEEP_PROBE_BUDGET_MS = 22000;
+const FAST_SEARCH_BUDGET_MS = 6500;
+const DEEP_SEARCH_BUDGET_MS = 18000;
+
+interface ProbeTimeouts {
+  detail: number;
+  playlist: number;
+  segment: number;
+}
+
+const FAST_TIMEOUTS: ProbeTimeouts = { detail: 5500, playlist: 4500, segment: 4500 };
+const DEEP_TIMEOUTS: ProbeTimeouts = { detail: 8000, playlist: 6000, segment: 6000 };
+
+interface SourceHealth {
+  okAt?: number;
+  failAt?: number;
+  okCount: number;
+  failCount: number;
+  lastMs?: number;
+}
 
 interface CacheEntry {
   at: number;
@@ -103,10 +135,41 @@ const globalForCache = globalThis as typeof globalThis & {
   __kvideoSmartResolveCache?: Map<string, CacheEntry>;
   __kvideoSmartResolveInflight?: Map<string, Promise<SmartResolveOutput>>;
   __kvideoEnvSources?: { at: number; sources: VideoSource[] };
+  __kvideoDetailCache?: Map<string, { at: number; episodes: DetailEpisode[] }>;
+  __kvideoSourceHealth?: Map<string, SourceHealth>;
 };
 
 const resultCache = (globalForCache.__kvideoSmartResolveCache ||= new Map());
 const inflight = (globalForCache.__kvideoSmartResolveInflight ||= new Map());
+const detailCache = (globalForCache.__kvideoDetailCache ||= new Map());
+const sourceHealth = (globalForCache.__kvideoSourceHealth ||= new Map());
+
+function healthScore(id: string): number {
+  const h = sourceHealth.get(id);
+  if (!h) return 0;
+  const now = Date.now();
+  let score = 0;
+  if (h.okAt && now - h.okAt < 30 * 60 * 1000) score += 500 - Math.min(400, (now - h.okAt) / 60000 * 2);
+  // A single upstream hiccup must not bury a good source behind 80 others.
+  if (h.failAt && now - h.failAt < 3 * 60 * 1000) score -= 60;
+  if (h.okCount > 0) score += Math.min(150, h.okCount * 20);
+  if (h.failCount > 0) score -= Math.min(60, h.failCount * 10);
+  return score;
+}
+
+function markSource(id: string, ok: boolean, latencyMs?: number): void {
+  const now = Date.now();
+  const entry = sourceHealth.get(id) || { okCount: 0, failCount: 0 };
+  if (ok) {
+    entry.okAt = now;
+    entry.okCount += 1;
+    entry.lastMs = latencyMs;
+  } else {
+    entry.failAt = now;
+    entry.failCount += 1;
+  }
+  sourceHealth.set(id, entry);
+}
 
 function cleanSource(source: Partial<VideoSource>): VideoSource | null {
   if (!source || typeof source.id !== 'string' || typeof source.baseUrl !== 'string') return null;
@@ -182,6 +245,8 @@ export async function loadEnvSources(): Promise<VideoSource[]> {
 
 function orderedSources(sources: VideoSource[]): VideoSource[] {
   return [...sources].sort((a, b) => {
+    const healthDiff = healthScore(b.id) - healthScore(a.id);
+    if (healthDiff !== 0) return healthDiff;
     const ai = PREFERRED_SOURCES.indexOf(a.id);
     const bi = PREFERRED_SOURCES.indexOf(b.id);
     if (ai !== -1 || bi !== -1) {
@@ -226,6 +291,9 @@ async function fetchEpisodes(
   signal: AbortSignal,
   timeout = 5500
 ): Promise<DetailEpisode[]> {
+  const cacheKey = `${source.id}:${id}`;
+  const cached = detailCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return cached.episodes;
   const url = buildUrl(source, source.detailPath || '', { ac: 'detail', ids: id });
   const response = await fetch(url.toString(), {
     headers: { 'User-Agent': UA, ...(source.headers || {}) },
@@ -248,7 +316,15 @@ async function fetchEpisodes(
     if (urlIndex >= 0) selected = urlIndex;
   }
   const episodes = parseEpisodes(playUrls[selected] || '');
-  return episodes.map((episode, index) => ({ name: episode.name, url: episode.url, index }));
+  const mapped = episodes.map((episode, index) => ({ name: episode.name, url: episode.url, index }));
+  if (mapped.length > 0) {
+    detailCache.set(cacheKey, { at: Date.now(), episodes: mapped });
+    if (detailCache.size > DETAIL_CACHE_MAX) {
+      const oldest = detailCache.keys().next().value;
+      if (oldest) detailCache.delete(oldest);
+    }
+  }
+  return mapped;
 }
 
 function mergeSignal(outer: AbortSignal, timeoutMs: number): AbortSignal {
@@ -412,12 +488,13 @@ async function probeSegment(
   segmentUrl: string,
   duration: number,
   source: VideoSource,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeoutMs = 5000
 ): Promise<{ ok: boolean; bitrateKbps?: number }> {
   const headers: Record<string, string> = { 'User-Agent': UA, Range: 'bytes=0-4095', ...(source.headers || {}) };
   let response = await fetch(segmentUrl, {
     headers,
-    signal: mergeSignal(signal, 4500),
+    signal: mergeSignal(signal, timeoutMs),
     cache: 'no-store',
     redirect: 'follow',
   });
@@ -426,7 +503,7 @@ async function probeSegment(
     const retryHeaders: Record<string, string> = { 'User-Agent': UA, ...(source.headers || {}) };
     response = await fetch(segmentUrl, {
       headers: retryHeaders,
-      signal: mergeSignal(signal, 4500),
+      signal: mergeSignal(signal, timeoutMs),
       cache: 'no-store',
       redirect: 'follow',
     });
@@ -475,37 +552,49 @@ async function probeSegment(
 async function probeManifest(
   manifestUrl: string,
   source: VideoSource,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeouts: ProbeTimeouts
 ): Promise<ProbeResult> {
   const started = Date.now();
-  const masterText = await fetchPlaylist(manifestUrl, source, signal, 5000, 65536);
+  // A 64KB cap is plenty for a master playlist with dozens of variants.
+  const masterText = await fetchPlaylist(manifestUrl, source, signal, timeouts.playlist, 65536);
 
   if (masterText.includes('#EXT-X-STREAM-INF:')) {
     const variants = parseMaster(masterText, manifestUrl)
       .filter(variant => variant.height || variant.bandwidth)
-      .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0));
+      .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0))
+      .slice(0, 3);
 
-    let lastError: unknown;
-    for (const variant of variants.slice(0, 4)) {
-      try {
-        const mediaText = await fetchPlaylist(variant.url, source, signal, 4500, 8192);
+    // Probe the best variants in parallel: worst case one timeout, not three.
+    const attempts = await Promise.allSettled(
+      variants.map(async variant => {
+        const mediaText = await fetchPlaylist(variant.url, source, signal, timeouts.playlist, 8192);
         const media = parseMedia(mediaText, variant.url);
-        if (!media) continue;
-        const segment = await probeSegment(media.firstSegment, media.firstDuration, source, signal);
-        if (!segment.ok) continue;
+        if (!media) throw new Error('no media segment');
+        const segment = await probeSegment(media.firstSegment, media.firstDuration, source, signal, timeouts.segment);
+        if (!segment.ok) throw new Error('segment blocked');
         const declared = qualityFrom(variant.height, variant.width, variant.bandwidth);
         const quality = declared || qualityFromBitrate(segment.bitrateKbps);
-        return { quality, latencyMs: Date.now() - started, manifestUrl: variant.url };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError instanceof Error ? lastError : new Error('no playable variant');
+        return { quality, latencyMs: Date.now() - started, manifestUrl: variant.url } as ProbeResult;
+      })
+    );
+    const playable = attempts
+      .filter((item): item is PromiseFulfilledResult<ProbeResult> => item.status === 'fulfilled')
+      .map(item => item.value)
+      .sort(
+        (a, b) =>
+          (b.quality.height || 0) - (a.quality.height || 0) ||
+          (b.quality.bitrateKbps || 0) - (a.quality.bitrateKbps || 0) ||
+          a.latencyMs - b.latencyMs
+      );
+    if (playable.length > 0) return playable[0];
+    const firstError = attempts.find(item => item.status === 'rejected') as PromiseRejectedResult | undefined;
+    throw firstError?.reason instanceof Error ? firstError.reason : new Error('no playable variant');
   }
 
   const media = parseMedia(masterText, manifestUrl);
   if (!media) throw new Error('no media segment');
-  const segment = await probeSegment(media.firstSegment, media.firstDuration, source, signal);
+  const segment = await probeSegment(media.firstSegment, media.firstDuration, source, signal, timeouts.segment);
   if (!segment.ok) throw new Error('segment blocked');
   return {
     quality: qualityFromBitrate(segment.bitrateKbps),
@@ -534,48 +623,72 @@ async function probeCandidate(
   candidate: RawCandidate,
   source: VideoSource,
   episodeIndex: number,
-  parentSignal: AbortSignal
+  parentSignal: AbortSignal,
+  timeouts: ProbeTimeouts
 ): Promise<SmartSourceResult | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_BUDGET_MS);
+  const chainMs = timeouts.detail + timeouts.playlist + timeouts.segment;
+  const timer = setTimeout(() => controller.abort(), Math.round(chainMs * 1.6));
   const signal =
     typeof AbortSignal.any === 'function'
       ? AbortSignal.any([parentSignal, controller.signal])
       : controller.signal;
   const started = Date.now();
   try {
-    const episodes = await fetchEpisodes(candidate.id, source, signal);
-    const episode = pickEpisode(episodes, episodeIndex);
-    if (!episode) return null;
-    const probe = await probeManifest(episode.url, source, signal);
-    const quality = probe.quality;
-    const latencyMs = Date.now() - started;
-    const score =
-      quality.height * 10000 +
-      (quality.bitrateKbps || 0) * 2 +
-      sourceBonus(source.id) -
-      Math.min(latencyMs, 15000) / 5;
-    return {
-      id: candidate.id,
-      source: source.id,
-      sourceName: source.name,
-      title: candidate.name || '',
-      episode: episode.index,
-      episodeName: episode.name,
-      url: episode.url,
-      quality,
-      latencyMs,
-      score,
-      verified: true,
-    };
-  } catch (error) {
-    console.warn(
-      '[smart-resolve] probe failed',
-      candidate.source,
-      candidate.id,
-      `${Date.now() - started}ms`,
-      error instanceof Error ? error.message : String(error)
-    );
+    // CDN edges on this network intermittently reset connections (ECONNRESET)
+    // or drop the first request. One quick retry turns a false "dead source"
+    // into a normal hit without slowing genuinely broken sources much.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const episodes = await fetchEpisodes(candidate.id, source, signal, timeouts.detail);
+        const episode = pickEpisode(episodes, episodeIndex);
+        if (!episode) return null;
+        const probe = await probeManifest(episode.url, source, signal, timeouts);
+        const quality = probe.quality;
+        const latencyMs = Date.now() - started;
+        const score =
+          quality.height * 10000 +
+          (quality.bitrateKbps || 0) * 2 +
+          sourceBonus(source.id) +
+          healthScore(source.id) -
+          Math.min(latencyMs, 15000) / 5;
+        markSource(source.id, true, latencyMs);
+        return {
+          id: candidate.id,
+          source: source.id,
+          sourceName: source.name,
+          title: candidate.name || '',
+          episode: episode.index,
+          episodeName: episode.name,
+          url: episode.url,
+          quality,
+          latencyMs,
+          score,
+          verified: true,
+        };
+      } catch (error) {
+        const aborted = parentSignal.aborted || controller.signal.aborted;
+        const message = error instanceof Error ? error.message : String(error);
+        const transient = /fetch failed|ECONNRESET|ECONNREFUSED|socket|terminated|other side closed|UND_ERR/i.test(message);
+        const retryable = attempt === 0 && !aborted && transient;
+        if (retryable) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          continue;
+        }
+        // Budget aborts and request timeouts say nothing about source quality.
+        if (!aborted && !(error instanceof Error && error.name === 'AbortError')) {
+          markSource(source.id, false);
+        }
+        console.warn(
+          '[smart-resolve] probe failed',
+          candidate.source,
+          candidate.id,
+          `${Date.now() - started}ms`,
+          error instanceof Error ? error.message : String(error)
+        );
+        return null;
+      }
+    }
     return null;
   } finally {
     clearTimeout(timer);
@@ -585,37 +698,36 @@ async function probeCandidate(
 async function searchCandidate(
   title: string,
   source: VideoSource,
-  signal: AbortSignal
+  signal: AbortSignal,
+  timeoutMs = 4500
 ): Promise<RawCandidate | null> {
-  try {
-    const url = buildUrl(source, source.searchPath || '', { ac: 'detail', wd: title, pg: '1' });
-    const response = await fetch(url.toString(), {
-      headers: { 'User-Agent': UA, ...(source.headers || {}) },
-      signal: mergeSignal(signal, 3800),
-      cache: 'no-store',
-    });
-    if (!response.ok) return null;
-    const data: any = await response.json();
-    const list: any[] = Array.isArray(data?.list) ? data.list : [];
-    const variantPattern = /(解说|预告|花絮|片段|速看|混剪|盘点|彩蛋)/;
-    const queryIsVariant = variantPattern.test(title);
-    let best: any = null;
-    let bestScore = 0;
-    for (const item of list) {
-      const name = String(item?.vod_name || '');
-      // Never auto-switch a movie to its commentary / trailer / recap edit.
-      if (!queryIsVariant && variantPattern.test(name)) continue;
-      const score = titleSimilarity(title, name);
-      if (score > bestScore) {
-        bestScore = score;
-        best = item;
-      }
+  const url = buildUrl(source, source.searchPath || '', { ac: 'detail', wd: title, pg: '1' });
+  const response = await fetch(url.toString(), {
+    headers: { 'User-Agent': UA, ...(source.headers || {}) },
+    signal: mergeSignal(signal, timeoutMs),
+    cache: 'no-store',
+  });
+  // Anything that is not a real answer must throw: an HTTP error or a broken
+  // JSON body is "could not ask", NOT "this source does not have the title".
+  if (!response.ok) throw new Error(`search HTTP ${response.status}`);
+  const data: any = await response.json();
+  const list: any[] = Array.isArray(data?.list) ? data.list : [];
+  const variantPattern = /(解说|预告|花絮|片段|速看|混剪|盘点|彩蛋)/;
+  const queryIsVariant = variantPattern.test(title);
+  let best: any = null;
+  let bestScore = 0;
+  for (const item of list) {
+    const name = String(item?.vod_name || '');
+    // Never auto-switch a movie to its commentary / trailer / recap edit.
+    if (!queryIsVariant && variantPattern.test(name)) continue;
+    const score = titleSimilarity(title, name);
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
     }
-    if (!best || bestScore < 0.78) return null;
-    return { id: String(best.vod_id), source: source.id, sourceName: source.name, name: best.vod_name };
-  } catch {
-    return null;
   }
+  if (!best || bestScore < 0.78) return null;
+  return { id: String(best.vod_id), source: source.id, sourceName: source.name, name: best.vod_name };
 }
 
 function dedupeCandidates(items: RawCandidate[]): RawCandidate[] {
@@ -632,6 +744,7 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
   const started = Date.now();
   const title = (input.title || '').trim();
   const episodeIndex = Math.max(0, Number(input.episode) || 0);
+  const deep = Boolean(input.deep);
   // Key only by title + episode so a search-page prefetch and the player's
   // follow-up request share the same cache entry.
   const key = `${normalizeTitle(title)}|${episodeIndex}`;
@@ -646,12 +759,20 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
 
   const job = (async (): Promise<SmartResolveOutput> => {
     try {
+      const exclude = new Set((input.exclude || []).map(String));
+      const excludeSources = new Set((input.excludeSources || []).map(String));
+      const excludedSources = new Set((input.exclude || []).map(item => String(item).split(':')[0]));
+      const tried: string[] = [];
+      const retryable = new Set<string>();
+      const searched: string[] = [];
+
       // Client settings can be stale (or intentionally minimal), so always
       // merge the server-side subscription list. Client entries win on id.
       const clientSources = dedupeSources(Array.isArray(input.sources) ? input.sources : []);
       const envSources = await loadEnvSources();
-      let sources = dedupeSources([...clientSources, ...envSources]);
+      const sources = dedupeSources([...clientSources, ...envSources]);
       const byId = new Map(sources.map(source => [source.id, source]));
+      const ordered = orderedSources(sources);
 
       const raw: RawCandidate[] = [];
       if (input.id && input.source && byId.has(input.source)) {
@@ -667,92 +788,225 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
           });
         }
       }
+      const candidates = dedupeCandidates(raw).filter(item => !exclude.has(`${item.source}:${item.id}`));
 
-      let candidates = dedupeCandidates(raw);
-
-      if (candidates.length < 3 && title) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), SEARCH_BUDGET_MS);
-        const pool = orderedSources(sources).slice(0, 24);
-        try {
-          await Promise.race([
-            mapLimit(pool, 8, async source => {
-              if (candidates.length >= 10) return;
-              if (candidates.some(item => item.source === source.id)) return;
-              const hit = await searchCandidate(title, source, controller.signal);
-              if (hit) candidates.push(hit);
-            }),
-            new Promise(resolve => setTimeout(resolve, SEARCH_BUDGET_MS + 150)),
-          ]);
-        } finally {
-          clearTimeout(timer);
-          controller.abort();
-        }
-      }
-
-      const limit = Math.min(Math.max(input.maxCandidates || 12, 2), 12);
+      const probeLimit = Math.min(Math.max(input.maxCandidates || (deep ? 24 : 12), 2), deep ? 24 : 12);
       const sourceOrder = (id: string) => {
         const index = PREFERRED_SOURCES.indexOf(id);
         return index === -1 ? 1000 : index;
       };
-      // Probe the historically reliable / high-bitrate sources first instead of
-      // whichever search response happened to arrive first.
-      candidates = dedupeCandidates(candidates)
+      const queue: RawCandidate[] = dedupeCandidates(candidates)
         .sort((a, b) => sourceOrder(a.source) - sourceOrder(b.source))
-        .slice(0, limit);
-      const attempted = candidates.length;
+        .slice(0, probeLimit);
+      const seen = new Set(queue.map(item => `${item.source}:${item.id}`));
+
+      const budget = deep ? DEEP_PROBE_BUDGET_MS : FAST_PROBE_BUDGET_MS;
+      const concurrency = deep ? DEEP_PROBE_CONCURRENCY : FAST_PROBE_CONCURRENCY;
+      const timeouts = deep ? DEEP_TIMEOUTS : FAST_TIMEOUTS;
+      const searchBudget = Math.min(deep ? DEEP_SEARCH_BUDGET_MS : FAST_SEARCH_BUDGET_MS, budget);
+      const searchTimeout = deep ? 6000 : 4000;
+      const searchConcurrency = deep ? 12 : 12;
+
+      // Search runs in parallel with probing. Only sources NOT covered by a
+      // known candidate are searched; a source previously searched and found
+      // empty is passed in `excludeSources` by the client and skipped.
+      const searchPool = ordered.filter(
+        source =>
+          !excludeSources.has(source.id) &&
+          !excludedSources.has(source.id) &&
+          !queue.some(item => item.source === source.id)
+      );
+      const shouldSearch = Boolean(title) && searchPool.length > 0;
 
       const controller = new AbortController();
-      const globalTimer = setTimeout(() => controller.abort(), PROBE_BUDGET_MS + 1500);
+      const globalTimer = setTimeout(() => controller.abort(), budget + 1500);
+      const probed: SmartSourceResult[] = [];
       let ranked: SmartSourceResult[] = [];
-      try {
-        const probed: SmartSourceResult[] = [];
-        let completed = 0;
-        let releaseEarly: (() => void) | null = null;
-        const early = new Promise<void>(resolve => {
-          releaseEarly = resolve;
-        });
+      const inflightKeys = new Set<string>();
+      let active = 0;
+      let completed = 0;
+      let released = false;
+      let release: (() => void) | null = null;
+      let searchDone = !shouldSearch;
+      let cutShort = false;
 
-        const probeAll = mapLimit(candidates, PROBE_CONCURRENCY, async candidate => {
+      const early = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const finish = () => {
+        if (!released) {
+          released = true;
+          release?.();
+        }
+      };
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const noteResult = () => {
+        const bestHeight = probed.reduce((max, item) => Math.max(max, item.quality.height || 0), 0);
+        if (bestHeight >= 1080 && completed >= 2) finish();
+        else if (bestHeight >= 720 && !graceTimer) {
+          graceTimer = setTimeout(finish, deep ? 1500 : 2000);
+        } else if (bestHeight > 0 && !graceTimer) {
+          // A verified lower-quality source beats a black screen; stop the
+          // sweep soon instead of burning the whole budget chasing 1080P.
+          graceTimer = setTimeout(finish, 6000);
+        }
+      };
+
+      const pump = () => {
+        if (released) return;
+        while (active < concurrency && queue.length > 0) {
+          const candidate = queue.shift()!;
+          const key = `${candidate.source}:${candidate.id}`;
+          if (exclude.has(key) || tried.includes(key)) continue;
           const source = byId.get(candidate.source);
-          if (!source) return null;
-          const result = await probeCandidate(candidate, source, episodeIndex, controller.signal);
-          completed += 1;
-          if (result) probed.push(result);
-          const hasUhd = probed.some(item => item.quality.height >= 1080);
-          // Stop as soon as a verified 1080P source exists; otherwise probe every
-          // candidate (up to the 12-candidate cap and the 11s budget) so a
-          // high-quality source late in the list is not missed.
-          const probeTarget = hasUhd ? 4 : candidates.length;
-          if (completed >= Math.min(probeTarget, candidates.length)) {
-            releaseEarly?.();
+          if (!source) continue;
+          active += 1;
+          tried.push(key);
+          inflightKeys.add(key);
+          probeCandidate(candidate, source, episodeIndex, controller.signal, timeouts)
+            .then(result => {
+              completed += 1;
+              if (result) {
+                probed.push(result);
+                noteResult();
+              } else if (!deep) {
+                // Fast-round timeouts are often just cold upstreams. Never
+                // blacklist a source because the quick pass ran out of time;
+                // the deep round retries it with longer timeouts.
+                retryable.add(key);
+              } else if (controller.signal.aborted && probed.length === 0) {
+                retryable.add(key);
+              }
+            })
+            .catch(() => {
+              completed += 1;
+            })
+            .finally(() => {
+              inflightKeys.delete(key);
+              active -= 1;
+              pump();
+              if (searchDone && active === 0 && queue.length === 0) finish();
+            });
+        }
+        if (searchDone && active === 0 && queue.length === 0) finish();
+      };
+
+      const searchDeadline = Date.now() + searchBudget;
+      const searchWork = (async () => {
+        if (!shouldSearch) return;
+        let cursor = 0;
+        const worker = async (): Promise<void> => {
+          while (!released) {
+            const remaining = searchDeadline - Date.now();
+            if (remaining < 700) return;
+            const index = cursor++;
+            if (index >= searchPool.length) return;
+            const source = searchPool[index];
+            let hit: RawCandidate | null = null;
+            let ok = false;
+            for (let attempt = 0; attempt < 2 && !ok; attempt += 1) {
+              try {
+                hit = await searchCandidate(
+                  title,
+                  source,
+                  controller.signal,
+                  Math.min(searchTimeout, remaining)
+                );
+                ok = true;
+              } catch {
+                if (controller.signal.aborted || released) return;
+                if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 200));
+              }
+            }
+            if (released) return;
+            if (!ok) {
+              // Both tries failed: do not claim the source has no such title,
+              // but it cannot be probed this round either.
+              if (!searched.includes(source.id)) searched.push(source.id);
+              continue;
+            }
+            if (!hit) {
+              if (!searched.includes(source.id)) searched.push(source.id);
+              continue;
+            }
+            const hitKey = `${hit.source}:${hit.id}`;
+            if (exclude.has(hitKey) || tried.includes(hitKey)) {
+              if (!searched.includes(source.id)) searched.push(source.id);
+              continue;
+            }
+            if (!seen.has(hitKey)) {
+              seen.add(hitKey);
+              queue.push(hit);
+              pump();
+            }
           }
-          return result;
-        });
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(searchConcurrency, searchPool.length) }, () => worker())
+        );
+      })().finally(() => {
+        searchDone = true;
+        pump();
+      });
 
-        await Promise.race([
-          probeAll,
-          early,
-          new Promise(resolve => setTimeout(resolve, PROBE_BUDGET_MS - 500)),
-        ]);
-
-        ranked = [...probed].sort((a, b) => b.score - a.score);
-      } finally {
-        clearTimeout(globalTimer);
-        controller.abort();
+      pump();
+      const raceOutcome = await Promise.race([
+        early.then(() => 'early' as const),
+        new Promise<'budget'>(resolve => setTimeout(() => resolve('budget'), budget)),
+      ]);
+      if (raceOutcome === 'budget' && (active > 0 || queue.length > 0)) {
+        // The budget cut live probes: do not pretend those sources were tried.
+        cutShort = true;
+        for (const key of inflightKeys) retryable.add(key);
       }
+      finish();
+      if (graceTimer) clearTimeout(graceTimer);
+      ranked = [...probed].sort((a, b) => b.score - a.score);
+      // Give the search workers a moment to record their outcomes, then abort.
+      await Promise.race([searchWork, new Promise(resolve => setTimeout(resolve, 1200))]);
+      clearTimeout(globalTimer);
+      controller.abort();
 
-      // Transient proxy/upstream congestion can make every probe fail in one
-      // burst. Give the top candidates one short second chance before giving up.
-      if (ranked.length === 0 && candidates.length > 0) {
+      const effectiveTried = tried.filter(item => !retryable.has(item));
+      const attempted = tried.length;
+      const triedSources = new Set(effectiveTried.map(item => item.split(':')[0]));
+      const queueSources = new Set(queue.map(item => item.source));
+      // Sources that produced a hit we did not get to probe must stay eligible
+      // for the next round, so exclude them from `searched`/coverage.
+      const searchedOut = searched.filter(id => !triedSources.has(id) && !queueSources.has(id));
+      const covered = new Set<string>([
+        ...excludeSources,
+        ...excludedSources,
+        ...searchedOut,
+        ...triedSources,
+        ...queueSources,
+      ]);
+      const exhaustedNow =
+        deep &&
+        !cutShort &&
+        queue.length === 0 &&
+        active === 0 &&
+        sources.every(source => covered.has(source.id));
+
+      // A fast round can lose every probe to a short proxy/upstream burst.
+      // Give the two most trusted candidates a very short second chance before
+      // the client escalates to a deep round.
+      if (ranked.length === 0 && !deep) {
         const retryController = new AbortController();
-        const retryTimer = setTimeout(() => retryController.abort(), 7000);
+        const retryTimer = setTimeout(() => retryController.abort(), 4500);
         try {
           const retried: SmartSourceResult[] = [];
-          await mapLimit(candidates.slice(0, 4), 2, async candidate => {
+          await mapLimit(candidates.slice(0, 2), 2, async candidate => {
             const source = byId.get(candidate.source);
             if (!source) return null;
-            const result = await probeCandidate(candidate, source, episodeIndex, retryController.signal);
+            const result = await probeCandidate(
+              candidate,
+              source,
+              episodeIndex,
+              retryController.signal,
+              FAST_TIMEOUTS
+            );
             if (result) retried.push(result);
             return result;
           });
@@ -777,6 +1031,11 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
         attempted,
         elapsedMs: Date.now() - started,
         cached: false,
+        tried: effectiveTried,
+        searched: searchedOut,
+        exhausted: exhaustedNow && ranked.length === 0,
+        totalSources: sources.length,
+        deep,
       };
 
       if (ranked.length > 0) {
@@ -794,6 +1053,11 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
         attempted: 0,
         elapsedMs: Date.now() - started,
         cached: false,
+        tried: [],
+        searched: [],
+        exhausted: false,
+        totalSources: 0,
+        deep,
         error: error instanceof Error ? error.message : 'resolve failed',
       };
     } finally {

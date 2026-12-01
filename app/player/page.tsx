@@ -57,8 +57,11 @@ function PlayerContent() {
   // Mobile tab state
   const [activeTab, setActiveTab] = useState<'episodes' | 'info' | 'sources'>('episodes');
 
-  // Only try the cross-source fallback once per page load to avoid loops.
-  const fallbackTriedRef = useRef(false);
+  // Allow a few cross-source fallback attempts per playback, but never spin
+  // forever on the same failing source.
+  const fallbackTriedRef = useRef(0);
+  const smartTriedRef = useRef<string[]>([]);
+  const smartSearchedRef = useRef<string[]>([]);
 
   // Smart source selection state
   const [smartStatus, setSmartStatus] = useState<{
@@ -242,22 +245,86 @@ function PlayerContent() {
           });
         }
 
-        const result = await resolveSmartSource({
-          title: query,
-          id: videoId || undefined,
-          source: source || undefined,
-          episode: currentEpisode,
-          candidates,
-          sources,
-          force: reason === 'error',
-        }, controller.signal);
+        let result: SmartResolveResponse | null = null;
+        // Accumulated across every attempt of this playback, so a retry after a
+        // dead end never probes the same source twice.
+        const tried: string[] = [...smartTriedRef.current];
+        const searched: string[] = [...smartSearchedRef.current];
+        const triedSourceCount = () => new Set(tried.map(item => item.split(':')[0])).size;
+        const resolveStartedAt = Date.now();
+        const MAX_ROUNDS = 8;
+        const MAX_TOTAL_MS = 150000;
+        let playbackHealthy = false;
+
+        // Keep searching instead of giving up after the first batch: round 0 is
+        // the fast pass, later rounds sweep every remaining source until one is
+        // verified or the whole source list is genuinely exhausted.
+        for (let round = 0; round < MAX_ROUNDS; round += 1) {
+          if (controller.signal.aborted) break;
+          if (Date.now() - resolveStartedAt > MAX_TOTAL_MS) break;
+          if (round > 0) {
+            setSmartStatus({
+              state: 'resolving',
+              text: `已试 ${triedSourceCount()} 个源，正在继续搜索…`,
+            });
+          }
+          const attempt = await resolveSmartSource({
+            title: query,
+            id: round === 0 ? videoId || undefined : undefined,
+            source: round === 0 ? source || undefined : undefined,
+            episode: currentEpisode,
+            candidates,
+            sources,
+            deep: round > 0,
+            exclude: [...tried],
+            excludeSources: [...searched],
+            force: round > 0 || reason === 'error',
+          }, controller.signal);
+          result = attempt;
+          for (const item of attempt.tried || []) if (!tried.includes(item)) tried.push(item);
+          for (const item of attempt.searched || []) if (!searched.includes(item)) searched.push(item);
+          smartTriedRef.current = [...tried];
+          smartSearchedRef.current = [...searched];
+          if (attempt.best || attempt.exhausted) break;
+
+          // The current source is already playing well in this browser. Do not
+          // keep the user waiting on a background sweep just to chase a higher
+          // number on the badge.
+          if (reason === 'auto' && round === 0) {
+            const live = typeof document !== 'undefined' ? document.querySelector('video') : null;
+            if (
+              live &&
+              live.readyState >= 3 &&
+              live.videoHeight >= 720 &&
+              live.currentTime > 1 &&
+              !live.error
+            ) {
+              playbackHealthy = true;
+              break;
+            }
+          }
+        }
+
+        if (playbackHealthy) {
+          setSmartStatus({
+            state: 'resolved',
+            text: '当前源播放正常，已跳过换源',
+          });
+          return null;
+        }
 
         if (generation !== smartGenerationRef.current) return null;
+        if (!result) return null;
         smartResultRef.current = result;
 
         const best = result.best;
         if (!best) {
-          setSmartStatus({ state: 'none', text: '暂未找到可验证的播放源' });
+          setSmartStatus({
+            state: 'none',
+            text: triedSourceCount() > 0
+              ? `已遍历 ${triedSourceCount()} 个源，均无可用播放源`
+              : '暂未找到可验证的播放源',
+          });
           return result;
         }
 
@@ -279,12 +346,17 @@ function PlayerContent() {
         const currentRank = Math.max(qualityRank(result.current), liveHeight);
         const bestRank = qualityRank(best);
         const elapsed = Date.now() - playStartedAtRef.current;
+        const liveUsable = Boolean(
+          liveVideo && liveVideo.readyState >= 2 && liveVideo.videoHeight > 0 && !liveVideo.error
+        );
+        // A black screen must never be kept just because the only working
+        // source is 480P: any verified playable source beats a dead one.
+        const currentLooksDead =
+          reason === 'error' || (elapsed > 4000 && currentRank <= 0 && !liveUsable);
         const shouldSwitch =
           !isCurrent &&
-          (reason === 'error' ||
-            (elapsed < 40000 &&
-              bestRank >= 720 &&
-              (bestRank >= currentRank + 240 || (currentRank <= 0 && bestRank >= 720))));
+          (currentLooksDead ||
+            (elapsed < 90000 && bestRank > currentRank + 240));
 
         if (shouldSwitch) {
           switchToSource(best, reason);
@@ -314,8 +386,8 @@ function PlayerContent() {
   ]);
 
   const handlePlaybackError = useCallback(async () => {
-    if (fallbackTriedRef.current) return;
-    fallbackTriedRef.current = true;
+    if (fallbackTriedRef.current >= 3) return;
+    fallbackTriedRef.current += 1;
     const result = await runSmartResolve('error');
     if (result?.best) switchToSource(result.best, 'error');
   }, [runSmartResolve, switchToSource]);
@@ -327,7 +399,7 @@ function PlayerContent() {
     smartGenerationRef.current += 1;
     smartResultRef.current = null;
     smartPromiseRef.current = null;
-    fallbackTriedRef.current = false;
+    fallbackTriedRef.current = 0;
   }, [playUrl]);
 
   // A previous resolve for the same title lets repeat clicks start playing the

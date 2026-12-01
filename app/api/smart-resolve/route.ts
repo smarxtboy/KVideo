@@ -3,7 +3,7 @@ import { resolveSmartSource, type SmartResolveInput } from '@/lib/server/smart-r
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   try {
@@ -21,6 +21,9 @@ export async function POST(request: NextRequest) {
       sources: Array.isArray(body.sources) ? body.sources.slice(0, 120) : [],
       maxCandidates: body.maxCandidates,
       force: body.force === true,
+      deep: body.deep === true,
+      exclude: Array.isArray(body.exclude) ? body.exclude.slice(0, 200) : [],
+      excludeSources: Array.isArray(body.excludeSources) ? body.excludeSources.slice(0, 200) : [],
     });
 
     return NextResponse.json(result, {

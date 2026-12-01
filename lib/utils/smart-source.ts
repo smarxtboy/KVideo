@@ -33,6 +33,11 @@ export interface SmartResolveResponse {
   attempted: number;
   elapsedMs: number;
   cached: boolean;
+  tried?: string[];
+  searched?: string[];
+  exhausted?: boolean;
+  totalSources?: number;
+  deep?: boolean;
   error?: string;
 }
 
@@ -52,6 +57,9 @@ export interface SmartResolveInput {
   sources?: VideoSource[];
   maxCandidates?: number;
   force?: boolean;
+  deep?: boolean;
+  exclude?: string[];
+  excludeSources?: string[];
 }
 
 const CACHE_PREFIX = 'kvideo:smart-source:v1:';
