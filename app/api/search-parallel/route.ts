@@ -2,12 +2,16 @@
  * Parallel Streaming Search API Route
  *
  * 性能策略（按优先级）：
- * 1. 每个源只请求一次、4 秒超时：搜索不再重试，避免 10s+10s 的长尾；
- * 2. 16 路并发：56 个源约 4 波跑完，而不是 7 波；
- * 3. 结果足够即收尾：3 秒后若已有 >=20 条、>=3 个源命中，立即 complete；
- * 4. 10 秒硬截止：剩下的慢源直接放弃，已拿到的结果照常返回；
+ * 1. 每个源只请求一次、4 秒超时 + 超时竞速：任一上游挂起都不会拖死整条流；
+ * 2. 24 路并发：56 个源约 3 波跑完，而不是 7 波；
+ * 3. 结果足够即收尾：2.5 秒后若已有 >=16 条、>=3 个源命中，立即 complete；
+ * 4. 8 秒硬截止：剩下的慢源直接放弃，已拿到的结果照常返回；
  * 5. 源排序：按历史平均延迟 + 失败惩罚排序，慢源/坏源自动后置；
- * 6. 查询缓存：同一关键词 2 分钟内重复搜索直接回放，毫秒级返回。
+ * 6. 相同 baseUrl 的重复源只请求一次；
+ * 7. 查询缓存：同一关键词 2 分钟内重复搜索直接回放，毫秒级返回。
+ *
+ * 注意：start() 不 await 批量任务。Cloudflare/next-on-pages 会等待 async
+ * start() 完成才结束响应，若某个上游 fetch 永久挂起，会把整条 SSE 卡死。
  */
 
 import { NextRequest } from 'next/server';
@@ -19,9 +23,10 @@ export const runtime = 'edge';
 
 const SEARCH_CONCURRENCY = 24;
 const PER_SOURCE_TIMEOUT_MS = 4000;
-const HARD_DEADLINE_MS = 10000;
-const EARLY_FINISH_AFTER_MS = 3000;
-const EARLY_MIN_VIDEOS = 20;
+const SOURCE_RACE_GRACE_MS = 500;
+const HARD_DEADLINE_MS = 8000;
+const EARLY_FINISH_AFTER_MS = 2500;
+const EARLY_MIN_VIDEOS = 16;
 const EARLY_MIN_HIT_SOURCES = 3;
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 40;
@@ -113,6 +118,35 @@ async function mapWithConcurrency<T>(
   await Promise.all(workers);
 }
 
+/**
+ * A search source may hang forever even when its abort signal is ignored.
+ * Race it against a plain timer so the scheduler always moves on.
+ */
+function withSourceDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('source timeout'));
+    }, ms);
+    work.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 function cacheKey(query: string, page: number, sources: SearchSource[]): string {
   const ids = sources.map(source => source.id).sort().join(',');
   return `${query.trim().toLowerCase()}|${page}|${ids}`;
@@ -126,6 +160,10 @@ function putCache(key: string, entry: CacheEntry) {
   searchCache.set(key, entry);
 }
 
+function normalizeBaseUrl(url: string): string {
+  return url.replace(/\/+$/, '').toLowerCase();
+}
+
 export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
 
@@ -136,82 +174,107 @@ export async function POST(request: NextRequest) {
         if (closed) return;
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-        } catch {
+        } catch (error) {
+          console.error('[search] enqueue failed', String(error));
           closed = true;
         }
       };
+      const close = () => {
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // already closed by the client
+        }
+      };
 
+      let body: any;
       try {
-        const body = await request.json();
-        const { query, sources: sourceConfigs, page = 1 } = body;
+        body = await request.json();
+      } catch {
+        send({ type: 'error', message: 'Invalid JSON body' });
+        close();
+        return;
+      }
 
-        if (!query || typeof query !== 'string' || query.trim().length === 0) {
-          send({ type: 'error', message: 'Invalid query' });
-          closed = true;
-          controller.close();
-          return;
-        }
+      const { query, sources: sourceConfigs, page = 1 } = body || {};
 
-        const sources: SearchSource[] = Array.isArray(sourceConfigs)
-          ? sourceConfigs.filter(
-              (source: SearchSource) =>
-                source && source.enabled !== false && source.baseUrl && source.group !== 'premium'
-            )
-          : [];
+      if (!query || typeof query !== 'string' || query.trim().length === 0) {
+        send({ type: 'error', message: 'Invalid query' });
+        close();
+        return;
+      }
 
-        if (sources.length === 0) {
-          send({ type: 'error', message: 'No valid sources provided' });
-          closed = true;
-          controller.close();
-          return;
-        }
+      const provided: SearchSource[] = Array.isArray(sourceConfigs)
+        ? sourceConfigs.filter(
+            (source: SearchSource) =>
+              source && source.enabled !== false && source.baseUrl && source.group !== 'premium'
+          )
+        : [];
 
-        const normalizedQuery = query.trim();
-        const key = cacheKey(normalizedQuery, page, sources);
+      if (provided.length === 0) {
+        send({ type: 'error', message: 'No valid sources provided' });
+        close();
+        return;
+      }
 
-        // 重复搜索：直接回放缓存，毫秒级完成。
-        const cached = searchCache.get(key);
-        if (cached && cached.expires > Date.now()) {
-          send({ type: 'start', totalSources: cached.totalSources, cached: true });
-          let completed = 0;
-          for (const group of cached.groups) {
-            if (group.videos.length > 0) {
-              send({
-                type: 'videos',
-                videos: group.videos,
-                source: group.id,
-                completedSources: ++completed,
-                totalSources: cached.totalSources,
-                latency: group.latency,
-                cached: true,
-              });
-            } else {
-              completed++;
-            }
+      // 先按历史表现排序，再按 baseUrl 去重：同一接口的多个别名不再重复请求。
+      const sortedAll = [...provided].sort((a, b) => sourceScore(a) - sourceScore(b));
+      const seenBase = new Set<string>();
+      const sortedSources: SearchSource[] = [];
+      for (const source of sortedAll) {
+        const key = normalizeBaseUrl(source.baseUrl);
+        if (seenBase.has(key)) continue;
+        seenBase.add(key);
+        sortedSources.push(source);
+      }
+
+      const normalizedQuery = query.trim();
+      const key = cacheKey(normalizedQuery, page, sortedSources);
+
+      // 重复搜索：直接回放缓存，毫秒级完成。
+      const cached = searchCache.get(key);
+      if (cached && cached.expires > Date.now()) {
+        send({ type: 'start', totalSources: cached.totalSources, cached: true });
+        let completed = 0;
+        for (const group of cached.groups) {
+          if (group.videos.length > 0) {
             send({
-              type: 'progress',
-              completedSources: completed,
+              type: 'videos',
+              videos: group.videos,
+              source: group.id,
+              completedSources: ++completed,
               totalSources: cached.totalSources,
-              totalVideosFound: cached.totalVideosFound,
+              latency: group.latency,
               cached: true,
             });
+          } else {
+            completed++;
           }
           send({
-            type: 'complete',
-            totalVideosFound: cached.totalVideosFound,
-            totalSources: cached.totalSources,
+            type: 'progress',
             completedSources: completed,
+            totalSources: cached.totalSources,
+            totalVideosFound: cached.totalVideosFound,
             cached: true,
-            elapsedMs: 0,
           });
-          closed = true;
-          controller.close();
-          return;
         }
+        send({
+          type: 'complete',
+          totalVideosFound: cached.totalVideosFound,
+          totalSources: cached.totalSources,
+          completedSources: completed,
+          cached: true,
+          elapsedMs: 0,
+          reason: 'cache',
+        });
+        close();
+        return;
+      }
 
-        const sortedSources = [...sources].sort((a, b) => sourceScore(a) - sourceScore(b));
-        send({ type: 'start', totalSources: sortedSources.length });
+      send({ type: 'start', totalSources: sortedSources.length });
 
+      const runBatch = async () => {
         const startedAt = Date.now();
         let completedSources = 0;
         let totalVideosFound = 0;
@@ -230,7 +293,6 @@ export async function POST(request: NextRequest) {
             reason,
             partial: reason !== 'done',
           });
-          closed = true;
           if (cacheGroups.length > 0) {
             putCache(key, {
               expires: Date.now() + CACHE_TTL_MS,
@@ -239,110 +301,108 @@ export async function POST(request: NextRequest) {
               totalVideosFound,
             });
           }
-          try {
-            controller.close();
-          } catch {
-            // already closed by the client
-          }
+          close();
         };
 
         const deadline = setTimeout(() => finish('deadline'), HARD_DEADLINE_MS);
-        // 到 3 秒立即评估一次，而不是等下一个源返回，避免快源跑完还要干等慢源。
+        // 到点立即评估一次，而不是等下一个源返回，避免快源跑完还要干等慢源。
         const earlyCheck = setTimeout(() => {
           if (totalVideosFound >= EARLY_MIN_VIDEOS && hitSources >= EARLY_MIN_HIT_SOURCES) {
             finish('enough');
           }
         }, EARLY_FINISH_AFTER_MS);
-        request.signal.addEventListener('abort', () => {
-          clearTimeout(deadline);
-          clearTimeout(earlyCheck);
-          finish('aborted');
-        }, { once: true });
 
-        await mapWithConcurrency(sortedSources, SEARCH_CONCURRENCY, async (source) => {
-          if (closed) return;
-          const startTime = Date.now();
-
-          try {
-            const result = await searchVideos(normalizedQuery, [source], page, {
-              timeout: PER_SOURCE_TIMEOUT_MS,
-              retry: false,
-            });
-            const latency = Date.now() - startTime;
-            const videos = result[0]?.results || [];
-
+        try {
+          await mapWithConcurrency(sortedSources, SEARCH_CONCURRENCY, async source => {
             if (closed) return;
+            const startTime = Date.now();
 
-            completedSources++;
-            totalVideosFound += videos.length;
-            if (videos.length > 0) hitSources++;
-            recordSuccess(source.id, latency);
+            try {
+              const result = await withSourceDeadline(
+                searchVideos(normalizedQuery, [source], page, {
+                  timeout: PER_SOURCE_TIMEOUT_MS,
+                  retry: false,
+                }),
+                PER_SOURCE_TIMEOUT_MS + SOURCE_RACE_GRACE_MS
+              );
+              const latency = Date.now() - startTime;
+              const videos = result[0]?.results || [];
 
-            const enriched = videos.map((video: any) => ({
-              ...video,
-              sourceDisplayName: getSourceName(source.id),
-              latency,
-            }));
-            cacheGroups.push({ id: source.id, videos: enriched, latency });
+              if (closed) return;
 
-            if (enriched.length > 0) {
+              completedSources++;
+              totalVideosFound += videos.length;
+              if (videos.length > 0) hitSources++;
+              recordSuccess(source.id, latency);
+
+              const enriched = videos.map((video: any) => ({
+                ...video,
+                sourceDisplayName: getSourceName(source.id),
+                latency,
+              }));
+              cacheGroups.push({ id: source.id, videos: enriched, latency });
+
+              if (enriched.length > 0) {
+                send({
+                  type: 'videos',
+                  videos: enriched,
+                  source: source.id,
+                  completedSources,
+                  totalSources: sortedSources.length,
+                  latency,
+                });
+              }
+
               send({
-                type: 'videos',
-                videos: enriched,
-                source: source.id,
+                type: 'progress',
                 completedSources,
                 totalSources: sortedSources.length,
-                latency,
+                totalVideosFound,
+              });
+
+              if (
+                Date.now() - startedAt >= EARLY_FINISH_AFTER_MS &&
+                totalVideosFound >= EARLY_MIN_VIDEOS &&
+                hitSources >= EARLY_MIN_HIT_SOURCES
+              ) {
+                finish('enough');
+              }
+            } catch {
+              if (closed) return;
+              const latency = Date.now() - startTime;
+              recordFailure(source.id);
+              completedSources++;
+              cacheGroups.push({ id: source.id, videos: [], latency });
+              send({
+                type: 'progress',
+                completedSources,
+                totalSources: sortedSources.length,
+                totalVideosFound,
               });
             }
-
-            send({
-              type: 'progress',
-              completedSources,
-              totalSources: sortedSources.length,
-              totalVideosFound,
-            });
-
-            const elapsed = Date.now() - startedAt;
-            if (
-              elapsed >= EARLY_FINISH_AFTER_MS &&
-              totalVideosFound >= EARLY_MIN_VIDEOS &&
-              hitSources >= EARLY_MIN_HIT_SOURCES
-            ) {
-              finish('enough');
-            }
-          } catch {
-            if (closed) return;
-            const latency = Date.now() - startTime;
-            recordFailure(source.id);
-            completedSources++;
-            cacheGroups.push({ id: source.id, videos: [], latency });
-            send({
-              type: 'progress',
-              completedSources,
-              totalSources: sortedSources.length,
-              totalVideosFound,
-            });
-          }
-        });
-
-        clearTimeout(deadline);
-        clearTimeout(earlyCheck);
-        finish('done');
-      } catch (error) {
-        if (!closed) {
-          send({
-            type: 'error',
-            message: error instanceof Error ? error.message : 'Unknown error',
           });
-          closed = true;
-          try {
-            controller.close();
-          } catch {
-            // ignore
-          }
+        } catch (error) {
+          console.error('[search] batch failed', String(error));
+        } finally {
+          clearTimeout(deadline);
+          clearTimeout(earlyCheck);
+          finish('done');
         }
-      }
+      };
+
+      request.signal.addEventListener(
+        'abort',
+        () => {
+          if (!closed) {
+            send({ type: 'complete', totalVideosFound: 0, totalSources: sortedSources.length, completedSources: 0, reason: 'aborted' });
+            close();
+          }
+        },
+        { once: true }
+      );
+
+      // 关键：不要 await。start() 立即返回，响应流保持打开，批量任务在后台推进。
+      void runBatch();
     },
   });
 

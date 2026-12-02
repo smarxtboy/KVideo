@@ -26,17 +26,18 @@ export async function processSearchStream({
     let timeoutId: NodeJS.Timeout | null = null;
     let isCompleted = false;
 
-    // Auto-complete only after 60s without progress
+    // 服务端硬截止 8 秒；客户端再兜底 12 秒，任何异常都不会一直转圈。
     const resetTimeout = () => {
         if (timeoutId) clearTimeout(timeoutId);
 
         timeoutId = setTimeout(() => {
             if (!isCompleted) {
-
                 isCompleted = true;
                 onComplete();
+                // Stop waiting on a stalled upstream stream.
+                reader.cancel().catch(() => {});
             }
-        }, 60000);
+        }, 12000);
     };
 
     try {

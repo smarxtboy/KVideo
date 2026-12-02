@@ -23,41 +23,31 @@ export async function fetchWithTimeout(
     options: RequestInit = {},
     timeout: number = REQUEST_TIMEOUT
 ): Promise<Response> {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-    // Allow the caller (e.g. search scheduler) to abort the whole batch early.
-    // Prefer AbortSignal.any: many parallel requests share one batch signal, and
-    // adding one listener per request would trip listener-leak warnings.
+    // Workers can suspend JS timers while a fetch is waiting on I/O, which made
+    // the old setTimeout+AbortController timeout unreliable on Cloudflare.
+    // AbortSignal.timeout is enforced by the runtime itself and also covers the
+    // response-body read (res.json()), not just the header handshake.
     const externalSignal = options.signal;
-    let onExternalAbort: (() => void) | undefined;
-    let signal = controller.signal;
-    if (externalSignal) {
-        if (typeof AbortSignal.any === 'function') {
-            signal = AbortSignal.any([externalSignal, controller.signal]);
-        } else if (externalSignal.aborted) {
-            controller.abort();
-        } else {
-            onExternalAbort = () => controller.abort();
-            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-        }
+    let timeoutSignal: AbortSignal | undefined;
+    try {
+        timeoutSignal = AbortSignal.timeout(timeout);
+    } catch {
+        timeoutSignal = undefined;
     }
 
-    try {
-        const response = await fetch(url, {
-            ...options,
-            signal,
-        });
-        clearTimeout(timeoutId);
-        return response;
-    } catch (error) {
-        clearTimeout(timeoutId);
-        throw error;
-    } finally {
-        if (externalSignal && onExternalAbort) {
-            externalSignal.removeEventListener('abort', onExternalAbort);
-        }
+    let signal: AbortSignal | undefined = timeoutSignal;
+    if (externalSignal && timeoutSignal) {
+        signal = typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([externalSignal, timeoutSignal])
+            : timeoutSignal;
+    } else if (externalSignal) {
+        signal = externalSignal;
     }
+
+    return fetch(url, {
+        ...options,
+        signal,
+    });
 }
 
 /**
