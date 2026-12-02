@@ -38,11 +38,11 @@ export function useSearchAction({ state, onCacheUpdate, onUrlUpdate }: UseSearch
             const settings = settingsStore.getSettings();
             targetSources = [
                 ...settings.sources.filter(s => (s as any).enabled !== false),
-                ...settings.subscriptions.filter(s => (s as any).enabled !== false), // Include valid subscriptions
+                ...settings.subscriptions.filter(s => (s as any).enabled !== false && (s as any).group !== 'premium'), // Include valid normal subscriptions
                 // Maybe check premium settings? For main search, we usually include all enabled.
                 // But typically search implies general search. Premium might be separate?
                 // The prompt for "search" includes all.
-            ].filter(s => (s as any).enabled !== false);
+            ].filter(s => (s as any).enabled !== false && (s as any).group !== 'premium');
         }
 
         // Abort any ongoing search
