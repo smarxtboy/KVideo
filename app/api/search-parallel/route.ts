@@ -26,8 +26,7 @@ const PER_SOURCE_TIMEOUT_MS = 4000;
 const SOURCE_RACE_GRACE_MS = 500;
 const HARD_DEADLINE_MS = 8000;
 const EARLY_FINISH_AFTER_MS = 2500;
-const EARLY_MIN_VIDEOS = 16;
-const EARLY_MIN_HIT_SOURCES = 3;
+const EARLY_MIN_VIDEOS = 20;
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 40;
 
@@ -278,7 +277,6 @@ export async function POST(request: NextRequest) {
         const startedAt = Date.now();
         let completedSources = 0;
         let totalVideosFound = 0;
-        let hitSources = 0;
         const cacheGroups: CachedGroup[] = [];
 
         const finish = (reason: 'enough' | 'deadline' | 'done' | 'aborted') => {
@@ -307,7 +305,7 @@ export async function POST(request: NextRequest) {
         const deadline = setTimeout(() => finish('deadline'), HARD_DEADLINE_MS);
         // 到点立即评估一次，而不是等下一个源返回，避免快源跑完还要干等慢源。
         const earlyCheck = setTimeout(() => {
-          if (totalVideosFound >= EARLY_MIN_VIDEOS && hitSources >= EARLY_MIN_HIT_SOURCES) {
+          if (totalVideosFound >= EARLY_MIN_VIDEOS) {
             finish('enough');
           }
         }, EARLY_FINISH_AFTER_MS);
@@ -332,7 +330,6 @@ export async function POST(request: NextRequest) {
 
               completedSources++;
               totalVideosFound += videos.length;
-              if (videos.length > 0) hitSources++;
               recordSuccess(source.id, latency);
 
               const enriched = videos.map((video: any) => ({
@@ -360,11 +357,9 @@ export async function POST(request: NextRequest) {
                 totalVideosFound,
               });
 
-              if (
-                Date.now() - startedAt >= EARLY_FINISH_AFTER_MS &&
-                totalVideosFound >= EARLY_MIN_VIDEOS &&
-                hitSources >= EARLY_MIN_HIT_SOURCES
-              ) {
+              // 只要结果够用就立即收尾：不依赖定时器，避免 Cloudflare 在等待
+              // 挂起子请求时冻结计时器，导致流永远没有 complete。
+              if (totalVideosFound >= EARLY_MIN_VIDEOS) {
                 finish('enough');
               }
             } catch {
