@@ -77,7 +77,12 @@ export function PopularFeatures({ onSearch }: PopularFeaturesProps) {
         newTagInput={newTagInput}
         justAddedTag={justAddedTag}
         onTagSelect={(tagId) => {
-          if (tagId === 'custom_高级' || tags.find(t => t.id === tagId)?.label === '高级') {
+          const tag = tags.find(t => t.id === tagId);
+          if (tag?.group === 'adult') {
+            window.location.href = `/premium?q=${encodeURIComponent(tag.value)}`;
+            return;
+          }
+          if (tagId === 'custom_高级' || tag?.label === '高级') {
             window.location.href = '/premium';
             return;
           }

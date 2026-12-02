@@ -193,7 +193,7 @@ export const settingsStore = {
       // Validate that parsed data has all required properties
       return {
         sources: withBuiltinSources(validSources, DEFAULT_SOURCES),
-        premiumSources: validPremiumSources,
+        premiumSources: withBuiltinSources(validPremiumSources, PREMIUM_SOURCES),
         subscriptions: mergedSubscriptions.filter((s: any) => s && s.id && s.name && s.url),
         sortBy: parsed.sortBy || 'default',
         searchHistory: parsed.searchHistory !== undefined ? parsed.searchHistory : true,

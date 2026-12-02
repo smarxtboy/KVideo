@@ -7,7 +7,7 @@
  * - 电视剧只保留实测有结果的剧集类型，避免出现空列表
  */
 
-export type TagGroupKey = 'featured' | 'genre' | 'region' | 'series' | 'custom';
+export type TagGroupKey = 'featured' | 'genre' | 'region' | 'series' | 'adult' | 'custom';
 export type TagSort = 'recommend' | 'time' | 'rank';
 
 export interface TagDef {
@@ -50,16 +50,38 @@ const MOVIE_REGIONS = [
 const TV_SERIES = ['国产剧', '港剧', '日剧', '韩剧', '美剧', '英剧'];
 const TV_TOPICS = ['综艺', '纪录片'];
 
+/**
+ * 首页“成人内容”入口标签。
+ *
+ * 这些不是豆瓣标签，而是 /premium 页面的搜索词。每个词都已对 8 个内置
+ * 成人源实测，能返回真实结果（多数为 8/8 源命中）。
+ */
+export const ADULT_TAG_LABELS = [
+  '国产', '日本', '无码', '制服', '人妻', '巨乳', '中文字幕',
+  '麻豆', '探花', '网红', '素人', '熟女', '少妇', '丝袜',
+];
+
+const makeAdult = (label: string): TagDef => ({
+  id: `adult_${label}`,
+  label,
+  value: label,
+  group: 'adult',
+});
+
+export const ADULT_TAGS: TagDef[] = ADULT_TAG_LABELS.map(makeAdult);
+
 export const MOVIE_TAG_GROUPS: TagGroupDef[] = [
   { key: 'featured', name: '精选', tags: MOVIE_FEATURED.map(t => make(t, 'featured')) },
   { key: 'genre', name: '影片类型', tags: MOVIE_GENRES.map(t => make(t, 'genre', 'rank')) },
   { key: 'region', name: '制片地区', tags: MOVIE_REGIONS.map(t => make(t, 'region')) },
+  { key: 'adult', name: '成人内容', tags: ADULT_TAGS },
 ];
 
 export const TV_TAG_GROUPS: TagGroupDef[] = [
   { key: 'featured', name: '精选', tags: [make('热门', 'featured')] },
   { key: 'series', name: '剧集类型', tags: TV_SERIES.map(t => make(t, 'series')) },
   { key: 'genre', name: '题材', tags: TV_TOPICS.map(t => make(t, 'genre')) },
+  { key: 'adult', name: '成人内容', tags: ADULT_TAGS },
 ];
 
 export const CUSTOM_GROUP_NAME = '自定义';

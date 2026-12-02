@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { DragEndEvent } from '@dnd-kit/core';
 import { arrayMove } from '@dnd-kit/sortable';
-import type { TagGroupKey, TagSort } from '@/lib/constants/tag-categories';
+import { ADULT_TAGS, type TagGroupKey, type TagSort } from '@/lib/constants/tag-categories';
 
 export interface ManagedTag {
     id: string;
@@ -34,6 +34,19 @@ function normalizeTag(tag: any): ManagedTag {
         group: (tag?.group as TagGroupKey) || 'custom',
         ...(tag?.sort ? { sort: tag.sort as TagSort } : {}),
     };
+}
+
+/**
+ * Existing installs already have `kvideo_custom_tags_v2_*` in localStorage.
+ * Always append the built-in adult group so the entry is visible without
+ * asking users to clear their saved tag order.
+ */
+function withAdultTags(tags: ManagedTag[]): ManagedTag[] {
+    const present = new Set(tags.map(tag => tag.id));
+    const adult = ADULT_TAGS
+        .map(tag => normalizeTag(tag))
+        .filter(tag => !present.has(tag.id));
+    return adult.length > 0 ? [...tags, ...adult] : tags;
 }
 
 export function useTagManager() {
@@ -83,7 +96,7 @@ export function useTagManager() {
                 try {
                     const parsed = JSON.parse(saved);
                     if (Array.isArray(parsed) && parsed.length > 0) {
-                        setTags(parsed.map(normalizeTag));
+                        setTags(withAdultTags(parsed.map(normalizeTag)));
                         return;
                     }
                 } catch (e) {
@@ -112,14 +125,14 @@ export function useTagManager() {
                             }));
                         setTags([...defaults, ...custom]);
                     } catch (e) {
-                        setTags(defaults);
+                        setTags(withAdultTags(defaults));
                     }
                 } else {
-                    setTags(defaults);
+                    setTags(withAdultTags(defaults));
                 }
             } catch (error) {
                 console.error('Fetch tags error:', error);
-                setTags([DEFAULT_TAG]);
+                setTags(withAdultTags([DEFAULT_TAG]));
             } finally {
                 setIsLoadingTags(false);
             }
@@ -188,14 +201,15 @@ export function useTagManager() {
     };
 
     const groupOrder: TagGroupKey[] = contentType === 'tv'
-        ? ['featured', 'series', 'genre', 'custom']
-        : ['featured', 'genre', 'region', 'custom'];
+        ? ['featured', 'series', 'genre', 'adult', 'custom']
+        : ['featured', 'genre', 'region', 'adult', 'custom'];
 
     const groupNames: Record<TagGroupKey, string> = {
         featured: '精选',
         genre: contentType === 'tv' ? '题材' : '影片类型',
         region: '制片地区',
         series: '剧集类型',
+        adult: '成人内容',
         custom: CUSTOM_GROUP_NAME,
     };
 
