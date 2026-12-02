@@ -26,7 +26,7 @@ export async function processSearchStream({
     let timeoutId: NodeJS.Timeout | null = null;
     let isCompleted = false;
 
-    // 服务端硬截止 8 秒；客户端再兜底 12 秒，任何异常都不会一直转圈。
+    // 服务端硬截止 8 秒；客户端再兜底 10 秒，任何异常都不会一直转圈。
     const resetTimeout = () => {
         if (timeoutId) clearTimeout(timeoutId);
 
@@ -37,7 +37,7 @@ export async function processSearchStream({
                 // Stop waiting on a stalled upstream stream.
                 reader.cancel().catch(() => {});
             }
-        }, 12000);
+        }, 10000);
     };
 
     try {

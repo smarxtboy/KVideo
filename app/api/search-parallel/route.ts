@@ -26,8 +26,7 @@ const PER_SOURCE_TIMEOUT_MS = 4000;
 const SOURCE_RACE_GRACE_MS = 500;
 const HARD_DEADLINE_MS = 8000;
 const EARLY_FINISH_AFTER_MS = 2500;
-const EARLY_MIN_VIDEOS = 16;
-const EARLY_MIN_HIT_SOURCES = 3;
+const EARLY_MIN_VIDEOS = 20;
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 40;
 
@@ -278,21 +277,35 @@ export async function POST(request: NextRequest) {
         const startedAt = Date.now();
         let completedSources = 0;
         let totalVideosFound = 0;
-        let hitSources = 0;
         const cacheGroups: CachedGroup[] = [];
 
-        const finish = (reason: 'enough' | 'deadline' | 'done' | 'aborted') => {
+        const finish = (
+          reason: 'enough' | 'deadline' | 'done' | 'aborted',
+          extraEvents: Record<string, unknown>[] = []
+        ) => {
           if (closed) return;
-          // Send before flipping closed: send() itself is guarded by closed.
-          send({
-            type: 'complete',
-            totalVideosFound,
-            totalSources: sortedSources.length,
-            completedSources,
-            elapsedMs: Date.now() - startedAt,
-            reason,
-            partial: reason !== 'done',
-          });
+          // 关键：结果事件与 complete 合并成一次 enqueue。Cloudflare 可能在本轮
+          // 同步代码返回后挂起 isolate（还有挂起的上游请求），若分两次写，
+          // 第一次写出去后第二次可能永远不执行，客户端就一直转圈。
+          const events = [
+            ...extraEvents,
+            {
+              type: 'complete',
+              totalVideosFound,
+              totalSources: sortedSources.length,
+              completedSources,
+              elapsedMs: Date.now() - startedAt,
+              reason,
+              partial: reason !== 'done',
+            },
+          ];
+          try {
+            controller.enqueue(
+              encoder.encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+            );
+          } catch (error) {
+            console.error('[search] enqueue failed', String(error));
+          }
           if (cacheGroups.length > 0) {
             putCache(key, {
               expires: Date.now() + CACHE_TTL_MS,
@@ -307,7 +320,7 @@ export async function POST(request: NextRequest) {
         const deadline = setTimeout(() => finish('deadline'), HARD_DEADLINE_MS);
         // 到点立即评估一次，而不是等下一个源返回，避免快源跑完还要干等慢源。
         const earlyCheck = setTimeout(() => {
-          if (totalVideosFound >= EARLY_MIN_VIDEOS && hitSources >= EARLY_MIN_HIT_SOURCES) {
+          if (totalVideosFound >= EARLY_MIN_VIDEOS) {
             finish('enough');
           }
         }, EARLY_FINISH_AFTER_MS);
@@ -332,7 +345,6 @@ export async function POST(request: NextRequest) {
 
               completedSources++;
               totalVideosFound += videos.length;
-              if (videos.length > 0) hitSources++;
               recordSuccess(source.id, latency);
 
               const enriched = videos.map((video: any) => ({
@@ -342,30 +354,43 @@ export async function POST(request: NextRequest) {
               }));
               cacheGroups.push({ id: source.id, videos: enriched, latency });
 
-              if (enriched.length > 0) {
-                send({
-                  type: 'videos',
-                  videos: enriched,
-                  source: source.id,
-                  completedSources,
-                  totalSources: sortedSources.length,
-                  latency,
-                });
-              }
-
-              send({
+              const videosEvent = enriched.length > 0
+                ? {
+                    type: 'videos',
+                    videos: enriched,
+                    source: source.id,
+                    completedSources,
+                    totalSources: sortedSources.length,
+                    latency,
+                  }
+                : null;
+              const progressEvent = {
                 type: 'progress',
                 completedSources,
                 totalSources: sortedSources.length,
                 totalVideosFound,
-              });
+              };
 
-              if (
-                Date.now() - startedAt >= EARLY_FINISH_AFTER_MS &&
-                totalVideosFound >= EARLY_MIN_VIDEOS &&
-                hitSources >= EARLY_MIN_HIT_SOURCES
-              ) {
-                finish('enough');
+              // 只要结果够用就立即收尾：与结果合并为一次写入，不依赖定时器，
+              // 避免 Cloudflare 在等待挂起子请求时冻结 isolate。
+              if (totalVideosFound >= EARLY_MIN_VIDEOS) {
+                finish('enough', videosEvent ? [videosEvent, progressEvent] : [progressEvent]);
+                return;
+              }
+
+              // 同样合并成一次写：大块 videos 之后单独再写 progress，
+              // Cloudflare 可能在两次写之间挂起 isolate。
+              const batch: Record<string, unknown>[] = [];
+              if (videosEvent) batch.push(videosEvent);
+              batch.push(progressEvent);
+              try {
+                controller.enqueue(
+                  encoder.encode(batch.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+                );
+              } catch (error) {
+                console.error('[search] enqueue failed', String(error));
+                close();
+                return;
               }
             } catch {
               if (closed) return;
