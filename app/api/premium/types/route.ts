@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { PREMIUM_SOURCES } from '@/lib/api/premium-sources';
 
-export const runtime = 'nodejs';
+export const runtime = 'edge';
 
 export const revalidate = 3600; // Cache for 1 hour
 
@@ -140,8 +140,14 @@ async function handleTypesRequest(sourceList: any[]) {
             // Skip categories with no values (shouldn't happen with current logic but good for safety)
             if (cat.values.length === 0) return;
 
-            // Create a unique ID based on the label (using base64 to be safe)
-            const id = Buffer.from(cat.label).toString('base64');
+            // Create a unique ID based on the label (using base64 to be safe).
+            // Edge Runtime has no Node Buffer, so encode with TextEncoder + btoa.
+            const bytes = new TextEncoder().encode(cat.label);
+            let binary = '';
+            for (const byte of bytes) {
+                binary += String.fromCharCode(byte);
+            }
+            const id = btoa(binary);
 
             allTags.push({
                 id,

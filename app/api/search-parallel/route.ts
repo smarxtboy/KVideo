@@ -9,7 +9,7 @@ import { searchVideos } from '@/lib/api/client';
 import { getSourceById } from '@/lib/api/video-sources';
 import { getSourceName } from '@/lib/utils/source-names';
 
-export const runtime = 'nodejs';
+export const runtime = 'edge';
 
 // Limit how many upstream sources are queried at the same time.
 // The proxy pool is small; firing 56+ requests at once collapses the tunnel and

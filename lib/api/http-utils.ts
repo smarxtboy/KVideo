@@ -3,8 +3,13 @@
  * Handles timeouts and retries
  */
 
-// Disable SSL verification for video sources with invalid certificates
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+// Disable SSL verification for video sources with invalid certificates.
+// Edge Runtime exposes a read-only process.env, so the assignment must be guarded.
+try {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+} catch {
+    // Edge Runtime: TLS verification is managed by the platform.
+}
 
 const REQUEST_TIMEOUT = 10000;
 const MAX_RETRIES = 1;
