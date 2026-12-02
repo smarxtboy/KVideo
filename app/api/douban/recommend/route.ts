@@ -44,13 +44,34 @@ function proxifyCover(subjects: DoubanSubject[]): DoubanSubject[] {
   }));
 }
 
+/**
+ * 轻量内存缓存 + 超时。
+ *
+ * 不用 fetch 的 next.revalidate：在 Cloudflare Pages 的 next-on-pages 运行时里，
+ * 它依赖增量缓存实现，缺省环境下会让请求一直挂起（实测超过 90 秒无响应），
+ * 而普通 fetch 正常。这里改为模块级 Map 缓存，Node 与 edge 行为一致。
+ */
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
+const jsonCache = new Map<string, { expires: number; data: unknown }>();
+
 async function doubanJson<T>(url: string): Promise<T> {
+  const cached = jsonCache.get(url);
+  if (cached && cached.expires > Date.now()) return cached.data as T;
+
   const response = await fetch(url, {
     headers: BROWSER_HEADERS,
-    next: { revalidate: 1800 },
+    signal: AbortSignal.timeout(12000),
   });
   if (!response.ok) throw new Error(`Douban returned ${response.status}`);
-  return response.json() as Promise<T>;
+  const data = (await response.json()) as T;
+
+  if (jsonCache.size >= CACHE_MAX_ENTRIES) {
+    const oldest = jsonCache.keys().next().value;
+    if (oldest !== undefined) jsonCache.delete(oldest);
+  }
+  jsonCache.set(url, { expires: Date.now() + CACHE_TTL_MS, data });
+  return data;
 }
 
 interface GenreCountryQuery {
