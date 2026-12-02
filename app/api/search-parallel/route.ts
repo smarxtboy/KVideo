@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
 
         // Use provided sources or fallback to empty (client should provide them)
         const sources = Array.isArray(sourceConfigs) && sourceConfigs.length > 0
-          ? sourceConfigs
+          ? sourceConfigs.filter((source: any) => source && source.enabled !== false && source.baseUrl)
           : [];
 
         if (sources.length === 0) {

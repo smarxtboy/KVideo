@@ -56,19 +56,36 @@ const SETTINGS_KEY = 'kvideo-settings';
 export const getDefaultSources = (): VideoSource[] => DEFAULT_SOURCES;
 export const getDefaultPremiumSources = (): VideoSource[] => PREMIUM_SOURCES;
 
+const BUILTIN_SUBSCRIPTIONS: SourceSubscription[] = [
+  {
+    id: 'sub_infinite_adult',
+    name: 'InfiniteAPI 成人订阅',
+    url: 'https://vod.infiniteapi.com/5c2014eab5f95a05157efef0501831c4/source',
+    lastUpdated: 0,
+    autoRefresh: true,
+  },
+];
 
+function withBuiltinSubscriptions(subscriptions: SourceSubscription[]): SourceSubscription[] {
+  const urls = new Set(subscriptions.map(subscription => subscription.url));
+  const missing = BUILTIN_SUBSCRIPTIONS
+    .filter(subscription => !urls.has(subscription.url))
+    .map(subscription => ({ ...subscription }));
+  return missing.length > 0 ? [...subscriptions, ...missing] : subscriptions;
+}
 
 function getEnvSubscriptions(customValue?: string): SourceSubscription[] {
   const envValue = (customValue || process.env.SUBSCRIPTION_SOURCES || process.env.NEXT_PUBLIC_SUBSCRIPTION_SOURCES || '').trim();
-  if (!envValue) return [];
+  const builtin = withBuiltinSubscriptions([]);
+  if (!envValue) return builtin;
 
   // 1. Try JSON
   try {
     const raw = JSON.parse(envValue);
     if (Array.isArray(raw)) {
-      return raw
+      return withBuiltinSubscriptions(raw
         .filter((item: any) => item && typeof item.name === 'string' && typeof item.url === 'string')
-        .map((item: any) => createSubscription(item.name, item.url));
+        .map((item: any) => createSubscription(item.name, item.url)));
     }
   } catch (e) {
     // Ignore JSON parse error, try direct URL
@@ -78,8 +95,7 @@ function getEnvSubscriptions(customValue?: string): SourceSubscription[] {
   // Check if it looks like a URL (basic check)
   if (envValue.includes('http')) {
     const urls = envValue.split(',').map(u => u.trim()).filter(u => u.length > 0);
-    return urls.map((url, index) => {
-      // Basic URL validation
+    const parsed = urls.map((url, index) => {
       if (!url.startsWith('http')) return null;
 
       const name = urls.length > 1
@@ -88,9 +104,10 @@ function getEnvSubscriptions(customValue?: string): SourceSubscription[] {
 
       return createSubscription(name, url);
     }).filter((s): s is SourceSubscription => s !== null);
+    return withBuiltinSubscriptions(parsed);
   }
 
-  return [];
+  return builtin;
 }
 
 // Existing installs keep their saved source list in localStorage.  Make sure

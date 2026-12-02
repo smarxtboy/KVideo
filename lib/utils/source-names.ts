@@ -38,6 +38,9 @@ export function getSourceName(sourceId: string): string {
     'feifan1': '非凡线路1',
     'moduzy': '魔都影视',
     'leba': '乐播资源',
+    'syncnext_javdb': 'JAVDB',
+    'syncnext_ph': 'PornHub',
+    'syncnext_xh': 'XHamster',
   };
   return sourceNames[sourceId] || sourceId;
 }

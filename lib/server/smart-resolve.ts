@@ -10,6 +10,7 @@
 import type { VideoSource } from '@/lib/types';
 import { parseEpisodes } from '@/lib/api/parsers';
 import { buildTianyaSearchUrl, isTianyaSource, parseTianyaSearchHtml } from '@/lib/api/tianya-search';
+import { getSyncnextVideoDetail, isSyncnextSource, searchSyncnextSource } from '@/lib/api/syncnext-sources';
 import { isSameTitle, normalizeTitle, titleSimilarity } from '@/lib/utils/title-match';
 
 export interface QualityInfo {
@@ -175,7 +176,7 @@ function markSource(id: string, ok: boolean, latencyMs?: number): void {
 
 function cleanSource(source: Partial<VideoSource>): VideoSource | null {
   if (!source || typeof source.id !== 'string' || typeof source.baseUrl !== 'string') return null;
-  if (!/^https?:\/\//i.test(source.baseUrl)) return null;
+  if (!/^(https?|syncnext):\/\//i.test(source.baseUrl)) return null;
   return {
     id: source.id,
     name: source.name || source.id,
@@ -312,6 +313,17 @@ async function fetchEpisodeLines(
   const cacheKey = `${source.id}:${id}`;
   const cached = detailCache.get(cacheKey);
   if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return cached.lines;
+
+  if (isSyncnextSource(source)) {
+    const detail = await getSyncnextVideoDetail(id, source);
+    const episodes = detail.episodes.map((episode, index) => ({
+      name: episode.name,
+      url: episode.url,
+      index,
+    }));
+    return [{ name: source.name, episodes, hasHls: true }];
+  }
+
   const url = buildUrl(source, source.detailPath || '', { ac: 'detail', ids: id });
   const response = await fetch(url.toString(), {
     headers: { 'User-Agent': UA, ...(source.headers || {}) },
@@ -774,7 +786,9 @@ async function searchCandidate(
   timeoutMs = 4500
 ): Promise<RawCandidate[]> {
   let list: any[];
-  if (isTianyaSource(source)) {
+  if (isSyncnextSource(source)) {
+    list = await searchSyncnextSource(title, source, 1);
+  } else if (isTianyaSource(source)) {
     const response = await fetch(buildTianyaSearchUrl(title, 1), {
       headers: { 'User-Agent': UA, ...(source.headers || {}) },
       signal: mergeSignal(signal, timeoutMs),

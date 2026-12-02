@@ -5,6 +5,7 @@ import type {
 } from '@/lib/types';
 import { fetchWithTimeout, withRetry } from './http-utils';
 import { buildTianyaSearchUrl, isTianyaSource, parseTianyaSearchHtml } from './tianya-search';
+import { isSyncnextSource, searchSyncnextSource } from './syncnext-sources';
 /**
  * Search videos from a single source
  */
@@ -14,6 +15,24 @@ async function searchVideosBySource(
     page: number = 1
 ): Promise<{ results: VideoItem[]; source: string; responseTime: number }> {
     const startTime = Date.now();
+
+    if (isSyncnextSource(source)) {
+        try {
+            return {
+                results: await searchSyncnextSource(query, source, page),
+                source: source.id,
+                responseTime: Date.now() - startTime,
+            };
+        } catch (error) {
+            console.error(`Search failed for source ${source.name}:`, error);
+            throw {
+                code: 'SEARCH_FAILED',
+                message: `Failed to search from ${source.name}`,
+                source: source.id,
+                retryable: true,
+            };
+        }
+    }
 
     if (isTianyaSource(source)) {
         try {

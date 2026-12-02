@@ -5,6 +5,7 @@ import type {
 } from '@/lib/types';
 import { fetchWithTimeout, withRetry } from './http-utils';
 import { parseEpisodes } from './parsers';
+import { getSyncnextVideoDetail, isSyncnextSource } from './syncnext-sources';
 
 /**
  * Get video detail from a single source
@@ -13,6 +14,10 @@ export async function getVideoDetail(
     id: string | number,
     source: VideoSource
 ): Promise<VideoDetail> {
+    if (isSyncnextSource(source)) {
+        return getSyncnextVideoDetail(id, source);
+    }
+
     const url = new URL(`${source.baseUrl}${source.detailPath || ''}`);
     url.searchParams.set('ac', 'detail');
     url.searchParams.set('ids', id.toString());

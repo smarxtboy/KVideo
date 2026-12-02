@@ -3,6 +3,7 @@
  */
 
 import type { VideoSource, SourceSubscription } from '@/lib/types';
+import { isSyncnextSubscription, sourcesFromSyncnextSubscription } from '@/lib/api/syncnext-sources';
 
 /**
  * Simplified source format for import
@@ -63,6 +64,17 @@ export function isValidSourceFormat(obj: unknown): obj is ImportSourceFormat {
  */
 export function parseSourcesFromJson(jsonString: string): ImportResult {
     const data = JSON.parse(jsonString);
+
+    // The InfiniteAPI adult subscription is a Syncnext plugin list, not a CMS
+    // source list. Convert its supported adult plugins to native KVideo sources.
+    if (Array.isArray(data) && isSyncnextSubscription(data)) {
+        const premiumSources = sourcesFromSyncnextSubscription(data);
+        return {
+            normalSources: [],
+            premiumSources,
+            totalCount: premiumSources.length,
+        };
+    }
 
     let sourcesArray: unknown[];
 

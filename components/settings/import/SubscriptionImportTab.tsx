@@ -4,6 +4,9 @@ import { useState } from 'react';
 import type { SourceSubscription } from '@/lib/types';
 import { createSubscription } from '@/lib/utils/source-import-utils';
 
+const QUICK_ADULT_NAME = 'KVideo-config 成人版（原始链接）';
+const QUICK_ADULT_PATH = '/api/subscription?format=0&source=adult';
+
 interface SubscriptionImportTabProps {
     subscriptions: SourceSubscription[];
     onAdd: (subscription: SourceSubscription) => Promise<boolean> | boolean;
@@ -20,8 +23,10 @@ export function SubscriptionImportTab({
     const [url, setUrl] = useState('');
     const [name, setName] = useState('');
     const [loading, setLoading] = useState(false);
+    const [quickAdding, setQuickAdding] = useState(false);
     const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set());
     const [error, setError] = useState('');
+    const hasQuickAdultSubscription = subscriptions.some(sub => sub.url.includes(QUICK_ADULT_PATH));
 
     const handleAddKeydown = (e: React.KeyboardEvent) => {
         if (e.key === 'Enter') handleAdd();
@@ -64,9 +69,44 @@ export function SubscriptionImportTab({
         }
     };
 
+    const handleQuickAdultAdd = async () => {
+        if (hasQuickAdultSubscription || quickAdding) return;
+
+        setQuickAdding(true);
+        setError('');
+        try {
+            const quickUrl = `${window.location.origin}${QUICK_ADULT_PATH}`;
+            await onAdd(createSubscription(QUICK_ADULT_NAME, quickUrl));
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : '添加成人版订阅失败');
+        } finally {
+            setQuickAdding(false);
+        }
+    };
+
     return (
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
             <div className="max-h-[60vh] overflow-y-auto px-1">
+                {/* KVideo-config adult subscription shortcut */}
+                <div className="mb-4 p-4 bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-[var(--radius-2xl)] space-y-3">
+                    <div>
+                        <h4 className="font-semibold text-[var(--text-color)] text-sm">KVideo-config 成人版订阅</h4>
+                        <p className="text-xs text-[var(--text-color-secondary)] mt-1">
+                            使用本机内置网关，等价于 Workers 的 <code>format=0&amp;source=adult</code>，获取原始链接，不依赖额外域名。
+                        </p>
+                    </div>
+                    <button
+                        onClick={handleQuickAdultAdd}
+                        disabled={quickAdding || loading || hasQuickAdultSubscription}
+                        className="w-full px-4 py-2 rounded-[var(--radius-2xl)] bg-[var(--accent-color)] text-white font-medium hover:brightness-110 disabled:opacity-50 transition-all shadow-sm"
+                    >
+                        {hasQuickAdultSubscription ? '成人版订阅已添加' : quickAdding ? '正在添加...' : '一键添加成人版订阅'}
+                    </button>
+                    <p className="text-[11px] text-[var(--text-color-secondary)] break-all opacity-80">
+                        {QUICK_ADULT_PATH}
+                    </p>
+                </div>
+
                 {/* Add New Subscription */}
                 <div className="p-4 bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-[var(--radius-2xl)] space-y-3">
                     <h4 className="font-semibold text-[var(--text-color)] text-sm">添加新订阅</h4>

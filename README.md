@@ -197,6 +197,28 @@ NEXT_PUBLIC_SITE_DESCRIPTION=专属视频聚合播放平台
 NEXT_PUBLIC_SUBSCRIPTION_SOURCES='[{"name":"每日更新源","url":"https://example.com/api.json"},{"name":"备用源","url":"https://backup.com/api.json"}]'
 ```
 
+### KVideo-config 成人版订阅（原始链接 / 无代理）
+
+KVideo 内置了与 `puppet680/KVideo-config` Worker 等价的订阅网关：
+
+```text
+http://你的KVideo地址/api/subscription?format=0&source=adult
+```
+
+- `format=0`：返回原始 `baseUrl`，不经过额外代理，对应 README 中的“获取原始链接的成人版订阅（无代理）”。
+- `format=1`：把 `baseUrl` 改写为本机 `/api/proxy`，适合上游直连被 CORS 或网络限制时使用。
+- `source`：支持 `lite`、`adult`、`full`。
+
+在 KVideo 的 `设置 → 数据管理 → 导入 → 订阅管理` 中可以直接点击“一键添加成人版订阅”，也可以把上面的地址粘贴到订阅链接输入框。程序会自动合并其中支持的 Syncnext 成人插件源。
+
+如果已有自己的 Cloudflare Worker，也可以直接填写：
+
+```text
+https://你的域名.workers.dev/?format=0&source=adult
+```
+
+Worker 只是提供同一份 JSON；KVideo 会在导入时识别 `syncnextPlugin://` 条目并转换为可用的内置源。
+
 **Docker 部署：**
 
 ```bash
