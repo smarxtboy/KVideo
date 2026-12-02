@@ -26,16 +26,37 @@ export async function fetchWithTimeout(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
+    // Allow the caller (e.g. search scheduler) to abort the whole batch early.
+    // Prefer AbortSignal.any: many parallel requests share one batch signal, and
+    // adding one listener per request would trip listener-leak warnings.
+    const externalSignal = options.signal;
+    let onExternalAbort: (() => void) | undefined;
+    let signal = controller.signal;
+    if (externalSignal) {
+        if (typeof AbortSignal.any === 'function') {
+            signal = AbortSignal.any([externalSignal, controller.signal]);
+        } else if (externalSignal.aborted) {
+            controller.abort();
+        } else {
+            onExternalAbort = () => controller.abort();
+            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+    }
+
     try {
         const response = await fetch(url, {
             ...options,
-            signal: controller.signal,
+            signal,
         });
         clearTimeout(timeoutId);
         return response;
     } catch (error) {
         clearTimeout(timeoutId);
         throw error;
+    } finally {
+        if (externalSignal && onExternalAbort) {
+            externalSignal.removeEventListener('abort', onExternalAbort);
+        }
     }
 }
 

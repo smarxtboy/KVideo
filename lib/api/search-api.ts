@@ -6,15 +6,28 @@ import type {
 import { fetchWithTimeout, withRetry } from './http-utils';
 import { buildTianyaSearchUrl, isTianyaSource, parseTianyaSearchHtml } from './tianya-search';
 import { isSyncnextSource, searchSyncnextSource } from './syncnext-sources';
+export interface SearchOptions {
+    /** Per-source request timeout. Search uses a much shorter budget than playback/detail. */
+    timeout?: number;
+    /** Abort the whole batch (deadline) or a superseded search. */
+    signal?: AbortSignal;
+    /** Search defaults to a single attempt: a retry doubles the tail latency. */
+    retry?: boolean;
+}
+
 /**
  * Search videos from a single source
  */
 async function searchVideosBySource(
     query: string,
     source: VideoSource,
-    page: number = 1
+    page: number = 1,
+    options: SearchOptions = {}
 ): Promise<{ results: VideoItem[]; source: string; responseTime: number }> {
     const startTime = Date.now();
+    const timeout = options.timeout ?? 4000;
+    const run = <T>(fn: () => Promise<T>): Promise<T> =>
+        options.retry ? withRetry(fn) : fn();
 
     if (isSyncnextSource(source)) {
         try {
@@ -36,14 +49,15 @@ async function searchVideosBySource(
 
     if (isTianyaSource(source)) {
         try {
-            const response = await withRetry(async () => {
+            const response = await run(async () => {
                 const res = await fetchWithTimeout(buildTianyaSearchUrl(query, page), {
                     method: 'GET',
                     headers: {
                         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
                         ...source.headers,
                     },
-                });
+                    signal: options.signal,
+                }, timeout);
                 if (!res.ok) {
                     throw new Error(`HTTP ${res.status}: ${res.statusText}`);
                 }
@@ -72,14 +86,15 @@ async function searchVideosBySource(
     url.searchParams.set('pg', page.toString());
 
     try {
-        const response = await withRetry(async () => {
+        const response = await run(async () => {
             const res = await fetchWithTimeout(url.toString(), {
                 method: 'GET',
                 headers: {
                     'User-Agent': 'Mozilla/5.0',
                     ...source.headers,
                 },
-            });
+                signal: options.signal,
+            }, timeout);
 
             if (!res.ok) {
                 throw new Error(`HTTP ${res.status}: ${res.statusText}`);
@@ -122,11 +137,12 @@ async function searchVideosBySource(
 export async function searchVideos(
     query: string,
     sources: VideoSource[],
-    page: number = 1
+    page: number = 1,
+    options: SearchOptions = {}
 ): Promise<Array<{ results: VideoItem[]; source: string; responseTime?: number; error?: string }>> {
     const searchPromises = sources.map(async source => {
         try {
-            return await searchVideosBySource(query, source, page);
+            return await searchVideosBySource(query, source, page, options);
         } catch (error) {
             return {
                 results: [],
