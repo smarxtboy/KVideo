@@ -137,7 +137,7 @@ const globalForCache = globalThis as typeof globalThis & {
   __kvideoSmartResolveCache?: Map<string, CacheEntry>;
   __kvideoSmartResolveInflight?: Map<string, Promise<SmartResolveOutput>>;
   __kvideoEnvSources?: { at: number; sources: VideoSource[] };
-  __kvideoDetailCache?: Map<string, { at: number; episodes: DetailEpisode[] }>;
+  __kvideoDetailCache?: Map<string, { at: number; lines: DetailLine[] }>;
   __kvideoSourceHealth?: Map<string, SourceHealth>;
 };
 
@@ -287,15 +287,31 @@ interface DetailEpisode {
   index: number;
 }
 
-async function fetchEpisodes(
+interface DetailLine {
+  name: string;
+  episodes: DetailEpisode[];
+  hasHls: boolean;
+}
+
+function isHlsUrl(url: string): boolean {
+  return /\.m3u8(\?|$)/i.test(url);
+}
+
+/**
+ * Some upstreams expose several `vod_play_from` lines for the same title:
+ * a `/share/` or `/play/` web page under an `m3u8` label, a dead CDN edge,
+ * and a working HLS line. Fetch every HLS-capable line instead of taking
+ * only the first one, so one broken line does not mark the whole source dead.
+ */
+async function fetchEpisodeLines(
   id: string,
   source: VideoSource,
   signal: AbortSignal,
   timeout = 5500
-): Promise<DetailEpisode[]> {
+): Promise<DetailLine[]> {
   const cacheKey = `${source.id}:${id}`;
   const cached = detailCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return cached.episodes;
+  if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return cached.lines;
   const url = buildUrl(source, source.detailPath || '', { ac: 'detail', ids: id });
   const response = await fetch(url.toString(), {
     headers: { 'User-Agent': UA, ...(source.headers || {}) },
@@ -308,25 +324,38 @@ async function fetchEpisodes(
   const item = Array.isArray(data?.list) ? data.list[0] : null;
   if (!item) throw new Error('empty detail');
 
-  const playFrom = String(item.vod_play_from || '').split('$$$');
+  const playFrom = String(item.vod_play_from || '').split('$$$').map((code: string) => code.trim());
   const playUrls = String(item.vod_play_url || '').split('$$$');
-  let selected = 0;
-  const m3u8Index = playFrom.findIndex((code: string) => /m3u8|hls/i.test(code));
-  if (m3u8Index >= 0 && m3u8Index < playUrls.length) selected = m3u8Index;
-  else {
-    const urlIndex = playUrls.findIndex((line: string) => /\.m3u8/i.test(line));
-    if (urlIndex >= 0) selected = urlIndex;
+  const lines: DetailLine[] = [];
+  const total = Math.min(playFrom.length, playUrls.length);
+  for (let i = 0; i < total; i += 1) {
+    const episodes = parseEpisodes(playUrls[i] || '')
+      .map((episode, index) => {
+        const raw = episode.url || '';
+        const url = raw.startsWith('//') ? `https:${raw}` : raw;
+        return { name: episode.name, url, index };
+      })
+      .filter(episode => /^https?:\/\//i.test(episode.url));
+    const hasHls = episodes.some(episode => isHlsUrl(episode.url));
+    // Pseudo-HLS lines (/share/..., /play/...) are kept as a last resort so
+    // a non-standard URL that still serves HLS is not lost, but real .m3u8
+    // lines are always probed first.
+    lines.push({ name: playFrom[i] || `line${i + 1}`, episodes, hasHls });
   }
-  const episodes = parseEpisodes(playUrls[selected] || '');
-  const mapped = episodes.map((episode, index) => ({ name: episode.name, url: episode.url, index }));
-  if (mapped.length > 0) {
-    detailCache.set(cacheKey, { at: Date.now(), episodes: mapped });
+  // Stable sort: real HLS first, then m3u8/hls-labelled lines.
+  lines.sort(
+    (a, b) =>
+      Number(b.hasHls) - Number(a.hasHls) ||
+      Number(/m3u8|hls/i.test(b.name)) - Number(/m3u8|hls/i.test(a.name))
+  );
+  if (lines.length > 0) {
+    detailCache.set(cacheKey, { at: Date.now(), lines });
     if (detailCache.size > DETAIL_CACHE_MAX) {
       const oldest = detailCache.keys().next().value;
       if (oldest) detailCache.delete(oldest);
     }
   }
-  return mapped;
+  return lines;
 }
 
 function mergeSignal(outer: AbortSignal, timeoutMs: number): AbortSignal {
@@ -629,68 +658,109 @@ async function probeCandidate(
   timeouts: ProbeTimeouts
 ): Promise<SmartSourceResult | null> {
   const controller = new AbortController();
-  const chainMs = timeouts.detail + timeouts.playlist + timeouts.segment;
-  const timer = setTimeout(() => controller.abort(), Math.round(chainMs * 1.6));
+  const initialMs = Math.round((timeouts.detail + (timeouts.playlist + timeouts.segment) * 3) * 1.6);
+  let timer = setTimeout(() => controller.abort(), initialMs);
   const signal =
     typeof AbortSignal.any === 'function'
       ? AbortSignal.any([parentSignal, controller.signal])
       : controller.signal;
   const started = Date.now();
   try {
-    // CDN edges on this network intermittently reset connections (ECONNRESET)
-    // or drop the first request. One quick retry turns a false "dead source"
-    // into a normal hit without slowing genuinely broken sources much.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const episodes = await fetchEpisodes(candidate.id, source, signal, timeouts.detail);
-        const episode = pickEpisode(episodes, episodeIndex);
-        if (!episode) return null;
-        const probe = await probeManifest(episode.url, source, signal, timeouts);
-        const quality = probe.quality;
-        const latencyMs = Date.now() - started;
-        const score =
-          quality.height * 10000 +
-          (quality.bitrateKbps || 0) * 2 +
-          sourceBonus(source.id) +
-          healthScore(source.id) -
-          Math.min(latencyMs, 15000) / 5;
-        markSource(source.id, true, latencyMs);
-        return {
-          id: candidate.id,
-          source: source.id,
-          sourceName: source.name,
-          title: candidate.name || '',
-          episode: episode.index,
-          episodeName: episode.name,
-          url: episode.url,
-          quality,
-          latencyMs,
-          score,
-          verified: true,
-        };
-      } catch (error) {
-        const aborted = parentSignal.aborted || controller.signal.aborted;
-        const message = error instanceof Error ? error.message : String(error);
-        const transient = /fetch failed|ECONNRESET|ECONNREFUSED|socket|terminated|other side closed|UND_ERR/i.test(message);
-        const retryable = attempt === 0 && !aborted && transient;
-        if (retryable) {
-          await new Promise(resolve => setTimeout(resolve, 250));
-          continue;
+    const lines = await fetchEpisodeLines(candidate.id, source, signal, timeouts.detail);
+    if (lines.length === 0) throw new Error('no HLS line');
+
+    // Every HLS line is a separate chance. Reset the per-candidate watchdog
+    // so a source with several lines is not cut off after the first timeout.
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => controller.abort(),
+      Math.round((timeouts.playlist + timeouts.segment) * Math.min(lines.length, 6) * 1.3)
+    );
+
+    let lastError: Error | null = null;
+    for (const line of lines) {
+      if (parentSignal.aborted || controller.signal.aborted) break;
+      const episode = pickEpisode(line.episodes, episodeIndex);
+      if (!episode) continue;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const probe = await probeManifest(episode.url, source, signal, timeouts);
+          const quality = probe.quality;
+          const latencyMs = Date.now() - started;
+          const score =
+            quality.height * 10000 +
+            (quality.bitrateKbps || 0) * 2 +
+            sourceBonus(source.id) +
+            healthScore(source.id) -
+            Math.min(latencyMs, 15000) / 5;
+          markSource(source.id, true, latencyMs);
+          return {
+            id: candidate.id,
+            source: source.id,
+            sourceName: source.name,
+            title: candidate.name || '',
+            episode: episode.index,
+            episodeName: episode.name,
+            url: episode.url,
+            quality,
+            latencyMs,
+            score,
+            verified: true,
+          };
+        } catch (error) {
+          lastError = error instanceof Error ? error : new Error(String(error));
+          const aborted = parentSignal.aborted || controller.signal.aborted;
+          const message = lastError.message;
+          // CDN edges intermittently reset connections or drop the first
+          // request; retry that same line once before moving on.
+          const transient =
+            /fetch failed|ECONNRESET|ECONNREFUSED|socket|terminated|other side closed|UND_ERR/i.test(
+              message
+            );
+          if (attempt === 0 && !aborted && transient) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            continue;
+          }
+          if (!aborted) {
+            console.warn(
+              '[smart-resolve] line failed',
+              candidate.source,
+              candidate.id,
+              line.name,
+              `${Date.now() - started}ms`,
+              message
+            );
+          }
+          break;
         }
-        // Budget aborts and request timeouts say nothing about source quality.
-        if (!aborted && !(error instanceof Error && error.name === 'AbortError')) {
-          markSource(source.id, false);
-        }
-        console.warn(
-          '[smart-resolve] probe failed',
-          candidate.source,
-          candidate.id,
-          `${Date.now() - started}ms`,
-          error instanceof Error ? error.message : String(error)
-        );
-        return null;
       }
     }
+
+    const aborted = parentSignal.aborted || controller.signal.aborted;
+    // Budget aborts and timeouts say nothing about source quality.
+    if (!aborted && !(lastError && lastError.name === 'AbortError')) {
+      markSource(source.id, false);
+    }
+    console.warn(
+      '[smart-resolve] probe failed',
+      candidate.source,
+      candidate.id,
+      `${Date.now() - started}ms`,
+      lastError?.message || 'no playable line'
+    );
+    return null;
+  } catch (error) {
+    const aborted = parentSignal.aborted || controller.signal.aborted;
+    if (!aborted && !(error instanceof Error && error.name === 'AbortError')) {
+      markSource(source.id, false);
+    }
+    console.warn(
+      '[smart-resolve] probe failed',
+      candidate.source,
+      candidate.id,
+      `${Date.now() - started}ms`,
+      error instanceof Error ? error.message : String(error)
+    );
     return null;
   } finally {
     clearTimeout(timer);
@@ -702,7 +772,7 @@ async function searchCandidate(
   source: VideoSource,
   signal: AbortSignal,
   timeoutMs = 4500
-): Promise<RawCandidate | null> {
+): Promise<RawCandidate[]> {
   let list: any[];
   if (isTianyaSource(source)) {
     const response = await fetch(buildTianyaSearchUrl(title, 1), {
@@ -727,20 +797,35 @@ async function searchCandidate(
   }
   const variantPattern = /(解说|预告|花絮|片段|速看|混剪|盘点|彩蛋)/;
   const queryIsVariant = variantPattern.test(title);
-  let best: any = null;
-  let bestScore = 0;
+  const scored: Array<{ item: any; score: number }> = [];
   for (const item of list) {
     const name = String(item?.vod_name || '');
     // Never auto-switch a movie to its commentary / trailer / recap edit.
     if (!queryIsVariant && variantPattern.test(name)) continue;
     const score = titleSimilarity(title, name);
-    if (score > bestScore) {
-      bestScore = score;
-      best = item;
-    }
+    if (score >= 0.78) scored.push({ item, score });
   }
-  if (!best || bestScore < 0.78) return null;
-  return { id: String(best.vod_id), source: source.id, sourceName: source.name, name: best.vod_name };
+  if (scored.length === 0) return [];
+  scored.sort((a, b) => b.score - a.score);
+  // A top match can itself be a dead record. Keep the next few same-title
+  // releases (up to 3) so the caller can probe past a 404 to a live one.
+  const threshold = Math.max(0.78, scored[0].score - 0.08);
+  const picked: RawCandidate[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of scored) {
+    if (entry.score < threshold) break;
+    const id = String(entry.item.vod_id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    picked.push({
+      id,
+      source: source.id,
+      sourceName: source.name,
+      name: entry.item.vod_name,
+    });
+    if (picked.length >= 3) break;
+  }
+  return picked;
 }
 
 function dedupeCandidates(items: RawCandidate[]): RawCandidate[] {
@@ -824,10 +909,7 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
       // known candidate are searched; a source previously searched and found
       // empty is passed in `excludeSources` by the client and skipped.
       const searchPool = ordered.filter(
-        source =>
-          !excludeSources.has(source.id) &&
-          !excludedSources.has(source.id) &&
-          !queue.some(item => item.source === source.id)
+        source => !excludeSources.has(source.id) && !excludedSources.has(source.id)
       );
       const shouldSearch = Boolean(title) && searchPool.length > 0;
 
@@ -916,11 +998,11 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
             const index = cursor++;
             if (index >= searchPool.length) return;
             const source = searchPool[index];
-            let hit: RawCandidate | null = null;
+            let hits: RawCandidate[] = [];
             let ok = false;
             for (let attempt = 0; attempt < 2 && !ok; attempt += 1) {
               try {
-                hit = await searchCandidate(
+                hits = await searchCandidate(
                   title,
                   source,
                   controller.signal,
@@ -939,20 +1021,22 @@ export async function resolveSmartSource(input: SmartResolveInput): Promise<Smar
               if (!searched.includes(source.id)) searched.push(source.id);
               continue;
             }
-            if (!hit) {
+            if (hits.length === 0) {
               if (!searched.includes(source.id)) searched.push(source.id);
               continue;
             }
-            const hitKey = `${hit.source}:${hit.id}`;
-            if (exclude.has(hitKey) || tried.includes(hitKey)) {
-              if (!searched.includes(source.id)) searched.push(source.id);
-              continue;
+            let queued = 0;
+            for (const hit of hits) {
+              const hitKey = `${hit.source}:${hit.id}`;
+              if (exclude.has(hitKey) || tried.includes(hitKey)) continue;
+              if (!seen.has(hitKey)) {
+                seen.add(hitKey);
+                queue.push(hit);
+                queued += 1;
+              }
             }
-            if (!seen.has(hitKey)) {
-              seen.add(hitKey);
-              queue.push(hit);
-              pump();
-            }
+            if (queued > 0) pump();
+            else if (!searched.includes(source.id)) searched.push(source.id);
           }
         };
         await Promise.all(
