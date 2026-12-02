@@ -24,6 +24,7 @@ interface TagListProps {
     tags: Tag[];
     groups?: TagGroupView[];
     selectedTag: string;
+    selectedTags?: Record<string, string>;
     showTagManager: boolean;
     justAddedTag: boolean;
     onTagSelect: (tagId: string) => void;
@@ -36,6 +37,7 @@ export function TagList({
     tags,
     groups,
     selectedTag,
+    selectedTags,
     showTagManager,
     justAddedTag,
     onTagSelect,
@@ -106,16 +108,22 @@ export function TagList({
                     <div key={group.key} className="tag-group-row">
                         <span className="tag-group-label">{group.name}</span>
                         <div className="tag-group-items">
-                            {group.tags.map(tag => (
-                                <button
-                                    key={tag.id}
-                                    onClick={() => onTagSelect(tag.id)}
-                                    className={`yt-chip ${selectedTag === tag.id ? 'yt-chip-active' : ''}`}
-                                    title={tag.label}
-                                >
-                                    {tag.label}
-                                </button>
-                            ))}
+                            {group.tags.map(tag => {
+                                const active = selectedTags
+                                    ? selectedTags[group.key] === tag.id
+                                    : selectedTag === tag.id;
+                                return (
+                                    <button
+                                        key={tag.id}
+                                        onClick={() => onTagSelect(tag.id)}
+                                        className={`yt-chip ${active ? 'yt-chip-active' : ''}`}
+                                        title={tag.label}
+                                        aria-pressed={active}
+                                    >
+                                        {tag.label}
+                                    </button>
+                                );
+                            })}
                         </div>
                     </div>
                 ))}

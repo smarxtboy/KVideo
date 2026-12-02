@@ -52,7 +52,17 @@ function withAdultTags(tags: ManagedTag[]): ManagedTag[] {
 export function useTagManager() {
     const searchParams = useSearchParams();
     const [contentType, setContentType] = useState<'movie' | 'tv'>('movie');
-    const [selectedTag, setSelectedTag] = useState(DEFAULT_TAG.id);
+    // 每组可各选一个标签：精选（排序修饰）/ 影片类型 / 制片地区
+    // 电影模式下三组可共存并做 AND 组合；电视剧与自定义标签保持单选语义
+    const [selectedTags, setSelectedTags] = useState<Record<string, string>>({
+        featured: DEFAULT_TAG.id,
+    });
+
+    const selectedTag = selectedTags.featured || selectedTags.custom || DEFAULT_TAG.id;
+
+    const setSelectedTag = useCallback((tagId: string) => {
+        setSelectedTags({ featured: tagId });
+    }, []);
     const [tags, setTags] = useState<ManagedTag[]>([]);
     const [isLoadingTags, setIsLoadingTags] = useState(false);
     const [newTagInput, setNewTagInput] = useState('');
@@ -67,6 +77,7 @@ export function useTagManager() {
 
     const changeContentType = useCallback((type: 'movie' | 'tv') => {
         setContentType(type);
+        setSelectedTags({ featured: DEFAULT_TAG.id });
         if (typeof window !== 'undefined') {
             const url = new URL(window.location.href);
             url.searchParams.set('type', type);
@@ -168,10 +179,51 @@ export function useTagManager() {
 
     const handleDeleteTag = (tagId: string) => {
         saveTags(tags.filter(t => t.id !== tagId));
-        if (selectedTag === tagId) {
-            setSelectedTag('popular');
-        }
+        setSelectedTags(prev => {
+            const next: Record<string, string> = { ...prev };
+            for (const key of Object.keys(next)) {
+                if (next[key] === tagId) delete next[key];
+            }
+            return next;
+        });
     };
+
+    /**
+     * 组内单选、跨组组合：
+     * - 电影：精选 / 影片类型 / 制片地区 可各选一个，共同组成 AND 查询
+     * - 再次点击已选中的标签 = 取消该组条件
+     * - 自定义标签独占，保持原有的“按单标签搜索”行为
+     */
+    const toggleTag = useCallback((tagId: string) => {
+        const tag = tags.find(t => t.id === tagId);
+        if (!tag) return;
+        const group = tag.group || 'custom';
+
+        setSelectedTags(prev => {
+            if (group === 'custom') {
+                return prev.custom === tagId ? {} : { custom: tagId };
+            }
+
+            if (contentType === 'tv') {
+                const next: Record<string, string> = {};
+                if (prev.featured) next.featured = prev.featured;
+                if (group === 'featured') {
+                    if (prev.featured === tagId) delete next.featured;
+                    else next.featured = tagId;
+                    return next;
+                }
+                if (prev[group] === tagId) delete next[group];
+                else next[group] = tagId;
+                return next;
+            }
+
+            const next: Record<string, string> = { ...prev };
+            delete next.custom;
+            if (next[group] === tagId) delete next[group];
+            else next[group] = tagId;
+            return next;
+        });
+    }, [tags, contentType]);
 
     const handleRestoreDefaults = async () => {
         localStorage.removeItem(storageKey);
@@ -225,6 +277,8 @@ export function useTagManager() {
         tags,
         groups,
         selectedTag,
+        selectedTags,
+        toggleTag,
         contentType,
         newTagInput,
         showTagManager,

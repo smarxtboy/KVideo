@@ -9,6 +9,7 @@ interface TagManagerProps {
   tags: Tag[];
   groups?: TagGroupView[];
   selectedTag: string;
+  selectedTags?: Record<string, string>;
   showTagManager: boolean;
   newTagInput: string;
   justAddedTag: boolean;
@@ -27,6 +28,7 @@ export function TagManager({
   tags,
   groups,
   selectedTag,
+  selectedTags,
   showTagManager,
   newTagInput,
   justAddedTag,
@@ -82,6 +84,7 @@ export function TagManager({
           tags={tags}
           groups={groups}
           selectedTag={selectedTag}
+          selectedTags={selectedTags}
           showTagManager={showTagManager}
           justAddedTag={justAddedTag}
           onTagSelect={onTagSelect}
