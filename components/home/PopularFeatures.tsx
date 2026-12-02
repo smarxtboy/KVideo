@@ -19,12 +19,13 @@ export function PopularFeatures({ onSearch }: PopularFeaturesProps) {
     tags,
     groups,
     selectedTag,
+    selectedTags,
+    toggleTag,
     contentType,
     newTagInput,
     showTagManager,
     justAddedTag,
     setContentType,
-    setSelectedTag,
     setNewTagInput,
     setShowTagManager,
     setJustAddedTag,
@@ -41,9 +42,9 @@ export function PopularFeatures({ onSearch }: PopularFeaturesProps) {
     hasMore,
     prefetchRef,
     loadMoreRef,
-  } = usePopularMovies(selectedTag, tags, contentType);
+  } = usePopularMovies(selectedTags, tags, contentType);
 
-  const handleMovieClick = (movie: any) => {
+  const handleMovieClick = (movie: { title: string }) => {
     if (onSearch) {
       onSearch(movie.title);
     }
@@ -73,6 +74,7 @@ export function PopularFeatures({ onSearch }: PopularFeaturesProps) {
         tags={tags}
         groups={groups}
         selectedTag={selectedTag}
+        selectedTags={selectedTags}
         showTagManager={showTagManager}
         newTagInput={newTagInput}
         justAddedTag={justAddedTag}
@@ -86,7 +88,7 @@ export function PopularFeatures({ onSearch }: PopularFeaturesProps) {
             window.location.href = '/premium';
             return;
           }
-          setSelectedTag(tagId);
+          toggleTag(tagId);
         }}
         onTagDelete={handleDeleteTag}
         onToggleManager={() => setShowTagManager(!showTagManager)}

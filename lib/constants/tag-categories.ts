@@ -93,3 +93,35 @@ export function getTagGroups(type: 'movie' | 'tv'): TagGroupDef[] {
 export function getDefaultTags(type: 'movie' | 'tv'): TagDef[] {
   return getTagGroups(type).flatMap(g => g.tags);
 }
+
+/**
+ * “制片地区”到豆瓣官方国家/地区参数的映射。
+ *
+ * 豆瓣新版选片接口（/j/new_search_subjects）只接受单一 country，
+ * 不支持逗号多值，也不认识“华语”“欧美”这类聚合标签，
+ * 因此聚合地区在 API 层拆成多个子请求并行拉取后合并。
+ */
+export const REGION_COUNTRY_MAP: Record<string, string[]> = {
+  华语: ['中国大陆', '中国香港', '中国台湾'],
+  欧美: ['美国', '英国', '法国', '德国', '意大利', '西班牙', '加拿大', '澳大利亚'],
+};
+
+export function resolveCountries(region?: string | null): string[] {
+  if (!region) return [];
+  return REGION_COUNTRY_MAP[region] || [region];
+}
+
+/** 精选标签到豆瓣 new_search_subjects 排序参数的映射 */
+export function featuredToSearchSort(featured?: string | null): { sort: string; range: string } {
+  switch (featured) {
+    case '最新':
+      return { sort: 'U', range: '0,10' };
+    case '豆瓣高分':
+      return { sort: 'S', range: '0,10' };
+    case '冷门佳片':
+      return { sort: 'S', range: '6,8' };
+    case '热门':
+    default:
+      return { sort: 'T', range: '0,10' };
+  }
+}
